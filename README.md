@@ -3,42 +3,65 @@
 PwMan is a desktop password manager for Windows that stores everything in one encrypted file on your
 computer. It has no account, no cloud and no sync, and it never makes network requests.
 
+It is written in **Rust** (encryption, vault, 2FA, scoring) with a **Tauri** window and a **Svelte +
+TypeScript** interface.
+
 ![PwMan main window](docs/screenshot-main.png)
+
+<details>
+<summary>Dark theme</summary>
+
+![PwMan in dark mode](docs/screenshot-dark.png)
+
+</details>
 
 ## Features
 
 | | |
 |---|---|
 | **Master password + recovery key** | Everything is encrypted with a key derived from your master password. A random recovery key is created with the vault and can reset the master password if you forget it. |
-| **2FA codes (TOTP)** | Each entry can store a 2FA secret and shows the current 6- or 8-digit code with a countdown, next to the password. You can paste the setup key, scan a QR code on screen, paste a screenshot, or open an image file. Google Authenticator "Transfer accounts" QR codes are also accepted. |
+| **2FA codes (TOTP)** | Each entry can store a 2FA secret and shows the current 6- or 8-digit code with a countdown, next to the password. Paste the setup key or `otpauth://` link, **scan a QR code anywhere on your screen**, read one from a copied screenshot, or open an image file. Google Authenticator "Transfer accounts" QR codes are also accepted. |
 | **Password health rating** | Every password gets a score from 0 to 100, built from four sub-scores: **guessability** (dictionary words, keyboard patterns, common/leaked passwords, via zxcvbn), **length**, **character variety** and **age**. Reused passwords are flagged too. See [How the score is calculated](#how-the-score-is-calculated). |
-| **Password generator** | Choose the length (4–128), upper case, lower case, numbers and symbols, a **minimum count for each type**, the symbols allowed and characters to exclude, or avoid look-alike characters. Passphrase mode generates random words, e.g. `Tidal-Ember7-Gravel-Orchid-Canopy`. |
-| **Security report** | A score for the whole vault, plus lists of weak, reused and old passwords and accounts without 2FA. |
-| **Folders, tags and custom fields** | Put entries in folders (nested, e.g. `Work/Servers`) and give them any number of tags. Drag an entry onto a folder in the sidebar, or right-click it → **Move to folder**. Add custom fields such as a PIN, an account number or a security question; mark a field **hidden** (lock icon) to mask it and copy it like a password. |
-| **Large type** | Shows a password (or a hidden field) in big, numbered, colour-coded characters, with captions for look-alikes (`l`/`I`/`1`, `O`/`0`), for typing it on a TV, phone or console. Ctrl+Shift+P or the **T** button. |
-| **Simple UI** | Search (also matches folders, tags and custom field names), favorites, one-click copy, right-click menus, light and dark themes, keyboard shortcuts. |
+| **Password generator** | Choose the length (4–128), upper case, lower case, numbers and symbols, a **minimum count for each type**, the symbols allowed and characters never to use, or avoid look-alike characters. Passphrase mode generates random words, e.g. `Tidal-Ember7-Gravel-Orchid-Canopy`. |
+| **Security report** | A score for the whole vault, plus lists of weak, reused and old passwords and accounts without 2FA. Click an item to jump to it. |
+| **Folders, tags and custom fields** | Put entries in folders (nested, e.g. `Work/Servers`) and give them any number of tags. Drag an entry onto a folder in the sidebar, or right-click it → **Move to folder**. Add custom fields such as a PIN, an account number or a security question; mark a field **hidden** to mask it and copy it like a password. |
+| **Large type** | Shows a password in big, numbered characters with digits and symbols in different colours, for typing it on a TV, phone or console. `Ctrl+Shift+P` or the **T** button. |
+| **Simple UI** | Search (also matches notes, folders, tags and custom fields), favorites, one-click copy, right-click menus, light/dark/system theme, keyboard shortcuts. |
 
-### Extra features added
+### Also included
 
 - **Auto-lock** after a period of inactivity (default 5 min), when Windows is locked (Win+L), and optionally on minimize.
-- **Clipboard protection.** Copied passwords are cleared after 30 s and kept out of Windows clipboard history and cloud clipboard.
-- **Password history.** When you change a password, the old one is kept with the date it was replaced.
+- **Clipboard protection.** Copied passwords are cleared after 30 s (only if the clipboard still holds them) and kept out of Windows clipboard history and cloud clipboard.
+- **Password history.** When you change a password, the old one is kept (last 20) with the date it was replaced.
 - **Encrypted automatic backups.** The first time you save in a session, PwMan copies the previous version of the vault to a `backups` folder and keeps the last 10. Each backup is a full vault that opens with your master password or recovery key.
-- **Import** from Chrome, Edge, Firefox, Brave, Bitwarden, LastPass, 1Password, KeePass/KeePassXC, Proton Pass and Dashlane CSV exports, including their folders/groups, tags and (Bitwarden) custom fields. **Export** to CSV, which asks for your master password again.
+- **Import** from Chrome, Edge, Firefox, Brave, Bitwarden, LastPass, 1Password, KeePass/KeePassXC, Proton Pass and Dashlane CSV exports, including their folders/groups, tags, 2FA secrets and (Bitwarden) custom fields. You see a preview first, duplicates are skipped, and PwMan offers to delete the CSV afterwards. **Export** to CSV asks for your master password again.
 - **Screen-capture protection** (optional) hides the window from screenshots and screen sharing.
 - **Caps Lock warning** on password fields.
-- **Readable passwords.** Revealed passwords show digits and symbols in different colours, so `0`/`O` and `1`/`l` are easier to tell apart.
 - **Tamper detection.** If any byte of the vault file is changed, the change is detected.
-- **Single-instance lock.** The same vault can't be opened in two windows, which could otherwise overwrite changes.
+- **Single instance.** Starting PwMan again brings the open window to the front instead of opening the vault twice.
+
+### Keyboard shortcuts
+
+| Keys | Action | Keys | Action |
+|---|---|---|---|
+| `Ctrl+F` | Search | `Ctrl+N` | New entry |
+| `Ctrl+C` | Copy password | `Ctrl+E` / `Enter` | Edit entry |
+| `Ctrl+B` | Copy username | `Del` | Delete entry |
+| `Ctrl+T` | Copy 2FA code | `Ctrl+Shift+N` | New folder |
+| `Ctrl+U` | Open website | `Ctrl+G` | Password generator |
+| `Ctrl+Shift+P` | Large type | `Ctrl+,` | Settings |
+| `Ctrl+L` | Lock | `F1` | All shortcuts |
 
 ## Install (Windows 10/11)
 
 1. Download `PwMan-Setup-<version>.exe` from the
    [Releases](https://github.com/eduardogott/pwman/releases) page, or from the latest
    [Build workflow run](https://github.com/eduardogott/pwman/actions/workflows/build.yml) (artifact at the bottom of the run page).
-2. Run it. No administrator rights are needed. By default it installs for your user only, in
-   `%LOCALAPPDATA%\Programs\PwMan`.
+2. Run it. No administrator rights are needed: it installs for your user only, in `%LOCALAPPDATA%\PwMan`.
 3. Start **PwMan** from the Start menu, create your vault, and **save your recovery key** somewhere offline.
+
+PwMan uses the Microsoft Edge WebView2 runtime, which is already part of Windows 11 and of Windows 10 with
+current updates. On a PC without it, the installer downloads it from Microsoft once.
 
 > **"Windows protected your PC" / SmartScreen:** the installer isn't code-signed, so Windows may warn
 > about an unknown publisher. Click **More info → Run anyway**. You can also build the installer yourself
@@ -54,10 +77,18 @@ computer. It has no account, no cloud and no sync, and it never makes network re
 |---|---|
 | Vault (encrypted) | `%APPDATA%\PwMan\vault.pwm` |
 | Automatic encrypted backups | `%APPDATA%\PwMan\backups\` |
-| Preferences (not secret: theme, window size, last vault path) | `%APPDATA%\PwMan\settings.json` |
+| Preferences (not secret: theme, generator options, recent vaults) | `%APPDATA%\PwMan\settings.json` |
 
-Uninstalling PwMan does **not** delete your vault. To move PwMan to another PC, copy `vault.pwm` over and use
-**File → Open vault…**. To restore a backup, open the backup file the same way.
+Uninstalling PwMan does **not** delete your vault (the uninstaller's "delete app data" box only removes the
+window's cache). To move PwMan to another PC, copy `vault.pwm` over and use **File → Open vault…**. To
+restore a backup, open the backup file the same way.
+
+### Coming from PwMan 0.1 (the Python version)?
+
+The vault format changed with the rewrite, so 0.2 can't open 0.1 vaults (it tells you so instead of
+failing silently). To move your data: in the old version use **File → Export passwords (CSV)…**, then in the new one
+**File → Import from CSV**, and let PwMan delete the CSV file when it's done. Folders, tags, custom fields
+and 2FA secrets are carried over.
 
 ## How the score is calculated
 
@@ -84,7 +115,7 @@ if the password is reused in another entry:   score = min(score, 35)
 ```
 
 Labels: 0–19 Very weak · 20–39 Weak · 40–59 Fair · 60–79 Good · 80–100 Strong. A password counts as
-*old* once it reaches N days; setting N to 0 ("Ignore age") switches the age penalty off. Example:
+*old* once it reaches N days; choosing "Ignore age" switches the age penalty off. Example:
 `Summer2024!` has G = 26, L = 58, V = 100, so quality = 50.4, capped at 36 → **Weak**. A perfect password
 stays at 100 for a year (default N), is 88 after two years and bottoms out at 75 (**Good**) after three.
 
@@ -99,52 +130,65 @@ random 256-bit vault key ──AES-256-GCM──► entries + settings   (file h
 ```
 
 - **Argon2id** is a memory-hard key derivation function, so each password guess costs about 256 MiB of
-  RAM. That makes GPU and ASIC brute-forcing very expensive. One unlock takes about 0.3–1 s.
+  RAM. That makes GPU and ASIC brute-forcing very expensive. One unlock takes about 0.5–1 s.
 - **AES-256-GCM** is authenticated encryption, so changes to the file are detected instead of producing garbage.
 - The **recovery key** is 160 random bits, written as 32 easy-to-read characters (`XXXX-XXXX-…`). With
   either the master password or the recovery key you can open the vault, so keep the recovery key offline,
   for example printed or on a USB stick, and **not** next to the vault file.
 - Changing the master password re-encrypts only the vault key. Your recovery key keeps working.
   Backups made *before* the change still open with the old password.
-- Saves are **atomic** (written to a temporary file, checked, then renamed), so a crash or power cut can't
-  leave a half-written vault.
+- Saves are **atomic** (written to a temporary file, read back and checked, then renamed), so a crash or
+  power cut can't leave a half-written vault.
+- **Secrets stay in Rust.** The interface only receives a password when you reveal or edit it; copying
+  happens in Rust, and keys, passwords and decrypted data are wiped from memory (`zeroize`) when the vault
+  locks. The window runs with a strict Content Security Policy and can call only PwMan's own commands.
 - **No network code.** PwMan never connects to the internet, including for update checks, telemetry or
   favicons. The only time it opens anything online is when you click "Open website", which hands the
   link to your browser.
 
-**Limitations.** Python can't reliably wipe secrets from RAM, so while the vault is unlocked its contents
-are in the process's memory. Malware running as your user (a keylogger, for example) can capture your
-master password; no password manager can protect against a compromised PC.
+**Limitations.** Text shown in the window (a revealed password, a 2FA code) also lives briefly in the
+WebView's memory, which PwMan can't wipe. Malware running as your user (a keylogger, for example) can
+capture your master password; no password manager can protect against a compromised PC.
 
 ## Build from source
 
-Requirements: Python 3.11+ and, for the installer, [Inno Setup 6](https://jrsoftware.org/isinfo.php).
+Requirements: [Rust](https://rustup.rs) (stable, 1.85 or newer) and [Node.js](https://nodejs.org) 22.
+On Linux you also need the WebKitGTK development packages
+(`libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev` on Ubuntu).
 
 ```powershell
-# run from source
-python -m venv .venv
-.venv\Scripts\pip install -r requirements.txt -e .
-.venv\Scripts\python -m pwman
-
-# full build: tests -> PyInstaller -> self-test -> installer in dist\
-powershell -ExecutionPolicy Bypass -File build_windows.ps1
+npm ci
+npm run tauri dev      # run with live reload
+npm run tauri build    # release build + installer in target\release\bundle\nsis\
 ```
 
-The GitHub Actions workflow (`.github/workflows/build.yml`) does the same on every push. It runs the
-tests on Windows and Linux, builds the app, runs the built `.exe`'s self-test, builds the installer, then
-installs it silently, runs the installed app and uninstalls it. To publish a release, push a tag such as
-`v0.1.0`; the workflow attaches the installer to a GitHub Release.
+Checks:
 
-Run the tests: `QT_QPA_PLATFORM=offscreen python -m pytest` (PowerShell: `$env:QT_QPA_PLATFORM="offscreen"`).
+```powershell
+cargo test --workspace                                   # vault, crypto, RFC 6238 vectors, scoring, CSV, QR...
+cargo clippy --workspace --all-targets -- -D warnings
+npm run check                                            # svelte-check / TypeScript
+```
+
+Every build has a built-in end-to-end check: `PwMan.exe --self-test report.txt` creates a vault in a
+temporary folder, runs the Rust checks, then drives the real window through the same IPC calls the
+interface uses (create, save, reveal, 2FA, lock, unlock), writes a PASS/FAIL report and exits with 0 or 1.
+Your real vault is never touched.
+
+The GitHub Actions workflow (`.github/workflows/build.yml`) runs on every push. On Linux it checks the
+formatting, runs clippy, the tests and `svelte-check`, and runs the self-test in a virtual display. On
+Windows it runs the tests, builds the app and the NSIS installer, runs the built `.exe`'s self-test, then
+installs it silently, runs the installed app's self-test and uninstalls it. To publish a release, push a tag
+such as `v0.2.0`; the workflow attaches the installer to a GitHub Release.
 
 ## Project layout
 
 ```
-src/pwman/core/      Qt-free logic: crypto.py, vault.py, totp.py, strength.py, generator.py, csv_io.py, analysis.py
-src/pwman/ui/        PySide6 interface (main window, dialogs, widgets, theme)
-src/pwman/assets/    EFF passphrase wordlist
-packaging/           PyInstaller spec, Inno Setup script, icon
-tests/               pytest suite (crypto, RFC 6238 vectors, generator, scoring, CSV, UI flows)
+crates/pwman-core/   Rust library with no UI: crypto, vault file, TOTP, strength scoring, generator,
+                     CSV import/export, security report, settings (+ unit tests)
+src-tauri/           Tauri app: commands the UI can call, clipboard, QR scanning, auto-lock,
+                     Windows integration (Win+L, screen capture), self-test, icons, installer config
+src/                 Svelte + TypeScript interface (components/, dialogs/, lib/)
 ```
 
 ## Ideas for later

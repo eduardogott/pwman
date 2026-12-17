@@ -1,0 +1,132 @@
+//! Non-secret application preferences (stored unencrypted, outside the vault).
+//!
+//! Only things needed *before* unlocking live here: which vault to open, the theme and the
+//! generator's last-used options. Nothing in this file is sensitive.
+
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+
+use crate::APP_NAME;
+use crate::generator::{GeneratorOptions, PassphraseOptions};
+
+const RECENT_LIMIT: usize = 8;
+
+/// Per-user folder for the vault and backups (e.g. `%APPDATA%\PwMan` on Windows).
+/// `PWMAN_HOME` overrides it (used by tests and portable setups).
+pub fn data_dir() -> PathBuf {
+    if let Some(dir) = std::env::var_os("PWMAN_HOME").filter(|v| !v.is_empty()) {
+        return PathBuf::from(dir);
+    }
+    let base = dirs::data_dir().unwrap_or_else(|| PathBuf::from("."));
+    if cfg!(any(windows, target_os = "macos")) { base.join(APP_NAME) } else { base.join(APP_NAME.to_lowercase()) }
+}
+
+pub fn default_vault_path() -> PathBuf {
+    data_dir().join("vault.pwm")
+}
+
+pub fn config_path() -> PathBuf {
+    data_dir().join("settings.json")
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppConfig {
+    pub vault_path: String,
+    pub recent_vaults: Vec<String>,
+    /// system | light | dark
+    pub theme: String,
+    pub generator: GeneratorOptions,
+    pub passphrase: PassphraseOptions,
+    /// password | passphrase
+    pub generator_mode: String,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            vault_path: String::new(),
+            recent_vaults: Vec::new(),
+            theme: "system".into(),
+            generator: GeneratorOptions::default(),
+            passphrase: PassphraseOptions::default(),
+            generator_mode: "password".into(),
+            extra: Map::new(),
+        }
+    }
+}
+
+impl AppConfig {
+    pub fn effective_vault_path(&self) -> PathBuf {
+        if self.vault_path.is_empty() { default_vault_path() } else { PathBuf::from(&self.vault_path) }
+    }
+
+    pub fn remember_vault(&mut self, path: &Path) {
+        let path = path.to_string_lossy().into_owned();
+        self.recent_vaults.retain(|p| *p != path);
+        self.recent_vaults.insert(0, path.clone());
+        self.recent_vaults.truncate(RECENT_LIMIT);
+        self.vault_path = path;
+    }
+
+    pub fn load_from(path: &Path) -> Self {
+        std::fs::read(path)
+            .ok()
+            .and_then(|raw| serde_json::from_slice::<AppConfig>(&raw).ok())
+            .map(|mut c| {
+                if !["system", "light", "dark"].contains(&c.theme.as_str()) {
+                    c.theme = "system".into();
+                }
+                c
+            })
+            .unwrap_or_default()
+    }
+
+    pub fn load() -> Self {
+        Self::load_from(&config_path())
+    }
+
+    /// Best effort: preferences are not worth an error dialog.
+    pub fn save_to(&self, path: &Path) -> std::io::Result<()> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let tmp = path.with_extension("json.tmp");
+        std::fs::write(&tmp, serde_json::to_vec_pretty(self).map_err(std::io::Error::other)?)?;
+        std::fs::rename(&tmp, path)
+    }
+
+    pub fn save(&self) -> std::io::Result<()> {
+        self.save_to(&config_path())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn roundtrip_and_recent() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        assert_eq!(AppConfig::load_from(&path), AppConfig::default());
+        let mut cfg = AppConfig::default();
+        for i in 0..10 {
+            cfg.remember_vault(Path::new(&format!("v{i}.pwm")));
+        }
+        cfg.remember_vault(Path::new("v3.pwm"));
+        assert_eq!(cfg.recent_vaults.len(), RECENT_LIMIT);
+        assert_eq!(cfg.recent_vaults[0], "v3.pwm");
+        assert_eq!(cfg.recent_vaults.iter().filter(|p| *p == "v3.pwm").count(), 1);
+        cfg.generator.length = 32;
+        cfg.extra.insert("future".into(), Value::Bool(true));
+        cfg.save_to(&path).unwrap();
+        assert_eq!(AppConfig::load_from(&path), cfg);
+        std::fs::write(&path, "{not json").unwrap();
+        assert_eq!(AppConfig::load_from(&path), AppConfig::default());
+    }
+}

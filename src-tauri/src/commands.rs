@@ -1,0 +1,1093 @@
+//! Commands invoked by the web UI.
+//!
+//! All commands run off the UI thread (`async`), so slow work (Argon2, file dialogs)
+//! never freezes the window.
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use pwman_core::config;
+use pwman_core::crypto::KdfParams;
+use pwman_core::generator::{self, GeneratorOptions, PassphraseOptions};
+use pwman_core::models::{CustomField, Entry, now_iso};
+use pwman_core::strength::{self, Context, StrengthReport};
+use pwman_core::vault::FILE_SUFFIX;
+use pwman_core::{Vault, VaultError, csv_io, totp};
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Manager, State};
+use tauri_plugin_dialog::{DialogExt, FileDialogBuilder};
+use zeroize::Zeroizing;
+
+use crate::dto::{
+    self, EntryDetail, EntryEdit, HistoryItem, ImportPreview, ReportView, SecretRef, TotpCode, TotpPreview, VaultView,
+};
+use crate::state::{self, AppState, Inner, PendingImport};
+use crate::{platform, qr};
+
+pub const MIN_MASTER_LENGTH: usize = 8;
+pub const MIN_MASTER_QUALITY: u32 = 40;
+
+// --------------------------------------------------------------------------- errors
+
+#[derive(Debug, Serialize)]
+pub struct CmdError {
+    /// `wrong_secret` for an incorrect password / recovery key, else `error`.
+    pub code: &'static str,
+    pub message: String,
+}
+
+impl From<String> for CmdError {
+    fn from(message: String) -> Self {
+        Self { code: "error", message }
+    }
+}
+
+impl From<&str> for CmdError {
+    fn from(message: &str) -> Self {
+        Self { code: "error", message: message.into() }
+    }
+}
+
+impl From<VaultError> for CmdError {
+    fn from(e: VaultError) -> Self {
+        Self { code: if e.is_wrong_secret() { "wrong_secret" } else { "error" }, message: e.to_string() }
+    }
+}
+
+pub type CmdResult<T> = Result<T, CmdError>;
+
+fn save_failed(e: VaultError) -> CmdError {
+    CmdError::from(format!(
+        "Your changes could not be saved to disk: {e}\n\nThey are kept in memory - fix the problem and make \
+         another change to retry, or save a backup copy from the File menu."
+    ))
+}
+
+fn save(vault: &mut Vault) -> CmdResult<()> {
+    vault.save().map_err(save_failed)
+}
+
+// --------------------------------------------------------------------------- helpers
+
+fn file_dialog(app: &AppHandle) -> FileDialogBuilder<tauri::Wry> {
+    let mut builder = app.dialog().file();
+    if let Some(window) = app.get_webview_window("main") {
+        builder = builder.set_parent(&window);
+    }
+    builder
+}
+
+fn home_dir() -> PathBuf {
+    std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(PathBuf::from)
+        .unwrap_or_else(config::data_dir)
+}
+
+fn picked(path: Option<tauri_plugin_dialog::FilePath>) -> Option<PathBuf> {
+    path.and_then(|p| p.into_path().ok())
+}
+
+/// Make sure a saved file has the expected extension.
+fn with_extension(path: PathBuf, ext: &str) -> PathBuf {
+    if path.extension().is_some_and(|e| e.eq_ignore_ascii_case(ext)) { path } else { path.with_extension(ext) }
+}
+
+fn clear_seconds(inner: &Inner) -> u32 {
+    inner.vault.as_ref().map_or(30, |v| v.settings.clipboard_clear_seconds)
+}
+
+fn copy_message(what: &str, secret: bool, seconds: u32) -> String {
+    if secret && seconds > 0 {
+        format!("{what} copied - clipboard clears in {seconds} s")
+    } else {
+        format!("{what} copied")
+    }
+}
+
+pub fn master_password_problem(password: &str) -> Option<String> {
+    if password.chars().count() < MIN_MASTER_LENGTH {
+        return Some(format!("The master password must have at least {MIN_MASTER_LENGTH} characters."));
+    }
+    if strength::evaluate_password(password).quality < MIN_MASTER_QUALITY {
+        return Some("This master password is too easy to guess. Make it longer or less predictable.".into());
+    }
+    None
+}
+
+fn finish_unlock(app: &AppHandle, vault: Vault) -> VaultView {
+    let state = app.state::<AppState>();
+    let view = dto::vault_view(&vault);
+    {
+        let mut inner = state.lock();
+        inner.config.remember_vault(vault.path());
+        inner.save_config();
+        inner.vault = Some(vault);
+    }
+    state.touch();
+    state::update_title(app, Some(&view.name));
+    state::apply_window_settings(app);
+    view
+}
+
+fn with_vault<T>(state: &AppState, f: impl FnOnce(&mut Vault) -> CmdResult<T>) -> CmdResult<T> {
+    let mut inner = state.lock();
+    let vault = inner.vault_mut()?;
+    f(vault)
+}
+
+/// Run a change, save, and return the refreshed view.
+fn mutate(state: &AppState, f: impl FnOnce(&mut Vault) -> CmdResult<()>) -> CmdResult<VaultView> {
+    with_vault(state, |vault| {
+        f(vault)?;
+        save(vault)?;
+        Ok(dto::vault_view(vault))
+    })
+}
+
+fn entry<'a>(vault: &'a Vault, id: &str) -> CmdResult<&'a Entry> {
+    vault.get(id).ok_or_else(|| CmdError::from("That entry no longer exists."))
+}
+
+// --------------------------------------------------------------------------- app
+
+#[derive(Serialize)]
+pub struct RecentVault {
+    pub path: String,
+    pub name: String,
+    pub exists: bool,
+}
+
+#[derive(Serialize)]
+pub struct GeneratorSettings {
+    pub mode: String,
+    pub password: GeneratorOptions,
+    pub passphrase: PassphraseOptions,
+}
+
+#[derive(Serialize)]
+pub struct AppInfo {
+    pub version: &'static str,
+    pub platform: &'static str,
+    pub vault_path: String,
+    pub vault_name: String,
+    pub vault_exists: bool,
+    pub recent: Vec<RecentVault>,
+    pub theme: String,
+    pub unlocked: bool,
+    pub data_dir: String,
+    pub self_test: bool,
+    pub generator: GeneratorSettings,
+}
+
+fn stem(path: &Path) -> String {
+    path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+fn app_info_from(state: &AppState) -> AppInfo {
+    let inner = state.lock();
+    let path = inner.config.effective_vault_path();
+    AppInfo {
+        version: env!("CARGO_PKG_VERSION"),
+        platform: if cfg!(windows) {
+            "windows"
+        } else if cfg!(target_os = "macos") {
+            "macos"
+        } else {
+            "linux"
+        },
+        vault_name: stem(&path),
+        vault_exists: path.is_file(),
+        vault_path: path.to_string_lossy().into_owned(),
+        recent: inner
+            .config
+            .recent_vaults
+            .iter()
+            .map(|p| RecentVault { path: p.clone(), name: stem(Path::new(p)), exists: Path::new(p).is_file() })
+            .collect(),
+        theme: inner.config.theme.clone(),
+        unlocked: inner.vault.is_some(),
+        data_dir: config::data_dir().to_string_lossy().into_owned(),
+        self_test: state.self_test.is_some(),
+        generator: GeneratorSettings {
+            mode: inner.config.generator_mode.clone(),
+            password: inner.config.generator.clone(),
+            passphrase: inner.config.passphrase.clone(),
+        },
+    }
+}
+
+#[tauri::command(async)]
+pub fn app_info(state: State<'_, AppState>) -> AppInfo {
+    app_info_from(&state)
+}
+
+/// The UI has rendered: show the window (it starts hidden to avoid a white flash).
+#[tauri::command(async)]
+pub fn app_ready(app: AppHandle) {
+    crate::show_main_window(&app);
+}
+
+#[tauri::command(async)]
+pub fn set_theme(state: State<'_, AppState>, theme: String) -> CmdResult<()> {
+    if !["system", "light", "dark"].contains(&theme.as_str()) {
+        return Err("Unknown theme.".into());
+    }
+    let mut inner = state.lock();
+    inner.config.theme = theme;
+    inner.save_config();
+    Ok(())
+}
+
+/// Keyboard/mouse activity in the UI (resets the auto-lock timer).
+#[tauri::command(async)]
+pub fn activity(state: State<'_, AppState>) {
+    state.touch();
+}
+
+#[tauri::command(async)]
+pub fn lock(app: AppHandle) {
+    state::lock_vault(&app, None);
+}
+
+#[tauri::command(async)]
+pub fn quit(app: AppHandle) {
+    state::lock_vault(&app, None);
+    app.exit(0);
+}
+
+// --------------------------------------------------------------------------- vault files
+
+fn suggest_new_path() -> PathBuf {
+    let base = config::data_dir();
+    let mut candidate = base.join(format!("vault.{FILE_SUFFIX}"));
+    let mut n = 2;
+    while candidate.exists() {
+        candidate = base.join(format!("vault-{n}.{FILE_SUFFIX}"));
+        n += 1;
+    }
+    candidate
+}
+
+#[tauri::command(async)]
+pub fn suggest_vault_path() -> String {
+    suggest_new_path().to_string_lossy().into_owned()
+}
+
+#[tauri::command(async)]
+pub fn pick_new_vault_path(app: AppHandle, current: String) -> Option<String> {
+    let current = PathBuf::from(current);
+    let mut dialog = file_dialog(&app).set_title("Vault location").add_filter("PwMan vault", &[FILE_SUFFIX]);
+    if let Some(dir) = current.parent().filter(|d| d.is_dir()) {
+        dialog = dialog.set_directory(dir);
+    }
+    if let Some(name) = current.file_name() {
+        dialog = dialog.set_file_name(name.to_string_lossy());
+    }
+    picked(dialog.blocking_save_file()).map(|p| with_extension(p, FILE_SUFFIX).to_string_lossy().into_owned())
+}
+
+fn switch_vault(app: &AppHandle, path: PathBuf) -> AppInfo {
+    state::lock_vault(app, None);
+    let state = app.state::<AppState>();
+    {
+        let mut inner = state.lock();
+        inner.config.remember_vault(&path);
+        inner.save_config();
+    }
+    app_info_from(&state)
+}
+
+#[tauri::command(async)]
+pub fn pick_vault_file(app: AppHandle) -> Option<AppInfo> {
+    let start = app.state::<AppState>().lock().config.effective_vault_path();
+    let mut dialog = file_dialog(&app)
+        .set_title("Open vault")
+        .add_filter("PwMan vault", &[FILE_SUFFIX])
+        .add_filter("All files", &["*"]);
+    if let Some(dir) = start.parent().filter(|d| d.is_dir()) {
+        dialog = dialog.set_directory(dir);
+    }
+    picked(dialog.blocking_pick_file()).map(|path| switch_vault(&app, path))
+}
+
+#[tauri::command(async)]
+pub fn select_vault(app: AppHandle, path: String) -> AppInfo {
+    switch_vault(&app, PathBuf::from(path))
+}
+
+#[tauri::command(async)]
+pub fn forget_recent_vault(state: State<'_, AppState>, path: String) -> AppInfo {
+    {
+        let mut inner = state.lock();
+        inner.config.recent_vaults.retain(|p| *p != path);
+        inner.save_config();
+    }
+    app_info_from(&state)
+}
+
+/// Create a vault and unlock it. Returns the recovery key (also kept for copy/save).
+#[tauri::command(async)]
+pub fn create_vault(app: AppHandle, path: String, password: String) -> CmdResult<String> {
+    let password = Zeroizing::new(password);
+    if let Some(problem) = master_password_problem(&password) {
+        return Err(problem.into());
+    }
+    let path = with_extension(PathBuf::from(path.trim()), FILE_SUFFIX);
+    if path.as_os_str().is_empty() {
+        return Err("Choose where to save the vault.".into());
+    }
+    if path.exists() {
+        return Err("A file already exists there. Choose another location or open that vault instead.".into());
+    }
+    state::lock_vault(&app, None);
+    let (vault, recovery_key) = Vault::create(&path, &password, &KdfParams::default())?;
+    let key = recovery_key.to_string();
+    app.state::<AppState>().lock().recovery_key = Some(recovery_key);
+    finish_unlock(&app, vault);
+    Ok(key)
+}
+
+#[tauri::command(async)]
+pub fn unlock(app: AppHandle, password: String) -> CmdResult<VaultView> {
+    let password = Zeroizing::new(password);
+    let path = app.state::<AppState>().lock().config.effective_vault_path();
+    let vault = Vault::unlock(&path, &password)?;
+    Ok(finish_unlock(&app, vault))
+}
+
+#[tauri::command(async)]
+pub fn recover_begin(state: State<'_, AppState>, key: String) -> CmdResult<()> {
+    let key = Zeroizing::new(key);
+    let path = state.lock().config.effective_vault_path();
+    let vault = Vault::unlock_with_recovery_key(&path, &key)?;
+    state.lock().pending_recovery = Some(vault);
+    Ok(())
+}
+
+#[tauri::command(async)]
+pub fn recover_finish(app: AppHandle, new_password: String) -> CmdResult<VaultView> {
+    let password = Zeroizing::new(new_password);
+    if let Some(problem) = master_password_problem(&password) {
+        return Err(problem.into());
+    }
+    let state = app.state::<AppState>();
+    let mut vault = state.lock().pending_recovery.take().ok_or("Enter your recovery key first.")?;
+    if let Err(e) = vault.change_master_password(&password) {
+        state.lock().pending_recovery = Some(vault);
+        return Err(CmdError::from(format!("Could not save the new password: {e}")));
+    }
+    Ok(finish_unlock(&app, vault))
+}
+
+#[tauri::command(async)]
+pub fn recover_cancel(state: State<'_, AppState>) {
+    state.lock().pending_recovery = None;
+}
+
+const RECOVERY_FILE_TEMPLATE: &str = "PwMan recovery key
+==================
+
+Vault: {vault}
+Created: {date}
+
+Recovery key:
+
+    {key}
+
+What is this?
+  If you ever forget your master password, open PwMan, click
+  \"Forgot master password?\" and enter this key to set a new password.
+
+Keep it safe:
+  * Print it or store it offline (e.g. a USB stick in a drawer).
+  * Do NOT keep it in the same place as your vault file.
+  * Anyone who has both this key and your vault file can open your vault.
+";
+
+#[tauri::command(async)]
+pub fn recovery_key_copy(state: State<'_, AppState>) -> CmdResult<String> {
+    let inner = state.lock();
+    let key = inner.recovery_key.as_ref().ok_or("There is no recovery key to copy.")?;
+    state.clipboard.copy(key, true, Duration::from_secs(120))?;
+    Ok("Recovery key copied - paste it somewhere safe. The clipboard clears in 2 minutes.".into())
+}
+
+#[tauri::command(async)]
+pub fn recovery_key_save(app: AppHandle) -> CmdResult<Option<String>> {
+    let state = app.state::<AppState>();
+    let vault_path = state.lock().config.effective_vault_path();
+    let Some(path) = picked(
+        file_dialog(&app)
+            .set_title("Save recovery key")
+            .set_directory(home_dir())
+            .set_file_name("PwMan recovery key.txt")
+            .add_filter("Text files", &["txt"])
+            .blocking_save_file(),
+    ) else {
+        return Ok(None);
+    };
+    let path = with_extension(path, "txt");
+    let text = {
+        let inner = state.lock();
+        let key = inner.recovery_key.as_ref().ok_or("There is no recovery key to save.")?;
+        let date = now_iso().replace('T', " ").replace('Z', " UTC");
+        Zeroizing::new(
+            RECOVERY_FILE_TEMPLATE
+                .replace("{vault}", &vault_path.to_string_lossy())
+                .replace("{date}", &date)
+                .replace("{key}", key)
+                .replace('\n', "\r\n"),
+        )
+    };
+    std::fs::write(&path, text.as_bytes()).map_err(|e| format!("Could not save: {e}"))?;
+    Ok(Some(path.to_string_lossy().into_owned()))
+}
+
+#[tauri::command(async)]
+pub fn recovery_key_done(state: State<'_, AppState>) {
+    state.lock().recovery_key = None;
+}
+
+#[tauri::command(async)]
+pub fn change_master_password(state: State<'_, AppState>, current: String, new_password: String) -> CmdResult<()> {
+    let (current, new_password) = (Zeroizing::new(current), Zeroizing::new(new_password));
+    if let Some(problem) = master_password_problem(&new_password) {
+        return Err(problem.into());
+    }
+    with_vault(&state, |vault| {
+        if !vault.verify_master_password(&current) {
+            return Err(CmdError {
+                code: "wrong_secret",
+                message: "Your current master password is not correct.".into(),
+            });
+        }
+        vault
+            .change_master_password(&new_password)
+            .map_err(|e| CmdError::from(format!("Could not change the password: {e}")))
+    })
+}
+
+#[tauri::command(async)]
+pub fn new_recovery_key(state: State<'_, AppState>, password: String) -> CmdResult<String> {
+    let password = Zeroizing::new(password);
+    let key = with_vault(&state, |vault| {
+        if !vault.verify_master_password(&password) {
+            return Err(CmdError { code: "wrong_secret", message: "Incorrect master password.".into() });
+        }
+        vault.regenerate_recovery_key().map_err(|e| CmdError::from(format!("Could not create a new recovery key: {e}")))
+    })?;
+    let text = key.to_string();
+    state.lock().recovery_key = Some(key);
+    Ok(text)
+}
+
+// --------------------------------------------------------------------------- entries
+
+#[tauri::command(async)]
+pub fn vault_state(state: State<'_, AppState>) -> CmdResult<VaultView> {
+    with_vault(&state, |vault| Ok(dto::vault_view(vault)))
+}
+
+#[tauri::command(async)]
+pub fn entry_detail(state: State<'_, AppState>, id: String) -> CmdResult<EntryDetail> {
+    with_vault(&state, |vault| Ok(dto::entry_detail(vault, entry(vault, &id)?)))
+}
+
+fn secret_value(e: &Entry, what: SecretRef) -> CmdResult<(Zeroizing<String>, String, bool)> {
+    let missing = || CmdError::from("That value no longer exists.");
+    Ok(match what {
+        SecretRef::Username => (Zeroizing::new(e.username.clone()), "Username".into(), true),
+        SecretRef::Password => (Zeroizing::new(e.password.clone()), "Password".into(), true),
+        SecretRef::Url => (Zeroizing::new(e.url.clone()), "Website address".into(), false),
+        SecretRef::Totp => {
+            let cfg = e.totp.as_ref().ok_or_else(missing)?;
+            (Zeroizing::new(totp::generate(cfg)?), "2FA code".into(), true)
+        }
+        SecretRef::Field { index } => {
+            let f = e.fields.get(index).ok_or_else(missing)?;
+            let name = if f.name.is_empty() { "Field".to_string() } else { f.name.clone() };
+            (Zeroizing::new(f.value.clone()), name, true)
+        }
+        SecretRef::History { index } => {
+            let h = e.password_history.get(index).ok_or_else(missing)?;
+            (Zeroizing::new(h.password.clone()), "Old password".into(), true)
+        }
+    })
+}
+
+#[tauri::command(async)]
+pub fn reveal(state: State<'_, AppState>, id: String, what: SecretRef) -> CmdResult<String> {
+    state.touch();
+    with_vault(&state, |vault| Ok(secret_value(entry(vault, &id)?, what)?.0.to_string()))
+}
+
+#[tauri::command(async)]
+pub fn copy_secret(state: State<'_, AppState>, id: String, what: SecretRef) -> CmdResult<String> {
+    state.touch();
+    let inner = state.lock();
+    let vault = inner.vault()?;
+    let (value, label, secret) = secret_value(entry(vault, &id)?, what)?;
+    if value.is_empty() {
+        return Err(format!("{label} is empty.").into());
+    }
+    let seconds = clear_seconds(&inner);
+    state.clipboard.copy(&value, secret, Duration::from_secs(u64::from(seconds)))?;
+    Ok(copy_message(&label, secret, seconds))
+}
+
+/// Copy a value the UI already has (e.g. from the generator).
+#[tauri::command(async)]
+pub fn copy_text(state: State<'_, AppState>, text: String, label: String) -> CmdResult<String> {
+    let text = Zeroizing::new(text);
+    if text.is_empty() {
+        return Err("Nothing to copy.".into());
+    }
+    let seconds = clear_seconds(&state.lock());
+    state.clipboard.copy(&text, true, Duration::from_secs(u64::from(seconds)))?;
+    Ok(copy_message(&label, true, seconds))
+}
+
+#[tauri::command(async)]
+pub fn totp_code(state: State<'_, AppState>, id: String) -> CmdResult<TotpCode> {
+    with_vault(&state, |vault| {
+        let cfg = entry(vault, &id)?.totp.as_ref().ok_or("This entry has no 2FA.")?;
+        let now = totp::unix_now();
+        Ok(TotpCode {
+            code: totp::generate_at(cfg, now as u64)?,
+            remaining: totp::seconds_remaining(cfg, now),
+            period: cfg.period,
+        })
+    })
+}
+
+#[tauri::command(async)]
+pub fn entry_for_edit(state: State<'_, AppState>, id: String) -> CmdResult<EntryEdit> {
+    state.touch();
+    with_vault(&state, |vault| Ok(EntryEdit::from_entry(entry(vault, &id)?)))
+}
+
+#[derive(Serialize)]
+pub struct SaveResult {
+    pub id: String,
+    pub view: VaultView,
+    /// Set when the entry is in memory but writing the file failed.
+    pub save_error: Option<String>,
+}
+
+#[tauri::command(async)]
+pub fn save_entry(state: State<'_, AppState>, edit: EntryEdit) -> CmdResult<SaveResult> {
+    state.touch();
+    let mut edit = edit;
+    let title = edit.title.trim().to_string();
+    if title.is_empty() {
+        return Err("Please give this entry a name.".into());
+    }
+    let totp_text = edit.totp.trim().to_string();
+    let fields: Vec<CustomField> = std::mem::take(&mut edit.fields)
+        .into_iter()
+        .filter(|f| !f.name.trim().is_empty() || !f.value.is_empty())
+        .map(|f| CustomField {
+            name: if f.name.trim().is_empty() { "Field".into() } else { f.name.trim().to_string() },
+            ..f
+        })
+        .collect();
+    let password = Zeroizing::new(std::mem::take(&mut edit.password));
+    with_vault(&state, |vault| {
+        let existing_totp = edit.id.as_deref().and_then(|id| vault.get(id)).and_then(|e| e.totp.clone());
+        let totp_cfg = if totp_text.is_empty() {
+            None
+        } else if existing_totp.as_ref().is_some_and(|t| totp::to_otpauth_uri(t, "") == totp_text) {
+            existing_totp
+        } else {
+            let mut configs = totp::parse_any(&totp_text).map_err(|e| CmdError::from(format!("2FA: {e}")))?;
+            Some(configs.remove(0))
+        };
+        let id = match edit.id.as_deref() {
+            Some(id) => {
+                let e = vault.get_mut(id).ok_or("That entry no longer exists.")?;
+                e.title = title;
+                e.username = edit.username.trim().to_string();
+                e.set_password(&password);
+                e.url = edit.url.trim().to_string();
+                e.notes = edit.notes.clone();
+                e.favorite = edit.favorite;
+                e.folder = edit.folder.clone();
+                e.tags = edit.tags.clone();
+                e.fields = fields;
+                e.totp = totp_cfg;
+                e.normalize();
+                e.touch();
+                id.to_string()
+            }
+            None => {
+                let e = Entry {
+                    username: edit.username.trim().to_string(),
+                    password: password.to_string(),
+                    url: edit.url.trim().to_string(),
+                    notes: edit.notes.clone(),
+                    favorite: edit.favorite,
+                    folder: edit.folder.clone(),
+                    tags: edit.tags.clone(),
+                    fields,
+                    totp: totp_cfg,
+                    ..Entry::new(title)
+                };
+                let id = e.id.clone();
+                vault.add(e);
+                id
+            }
+        };
+        let save_error = vault.save().err().map(|e| save_failed(e).message);
+        Ok(SaveResult { id, view: dto::vault_view(vault), save_error })
+    })
+}
+
+#[tauri::command(async)]
+pub fn delete_entry(state: State<'_, AppState>, id: String) -> CmdResult<VaultView> {
+    mutate(&state, |vault| {
+        let mut removed = vault.remove(&id).ok_or("That entry no longer exists.")?;
+        removed.wipe();
+        Ok(())
+    })
+}
+
+#[tauri::command(async)]
+pub fn set_favorite(state: State<'_, AppState>, id: String, favorite: bool) -> CmdResult<VaultView> {
+    mutate(&state, |vault| {
+        let e = vault.get_mut(&id).ok_or("That entry no longer exists.")?;
+        e.favorite = favorite;
+        e.touch();
+        Ok(())
+    })
+}
+
+#[tauri::command(async)]
+pub fn move_entries(state: State<'_, AppState>, ids: Vec<String>, folder: String) -> CmdResult<VaultView> {
+    mutate(&state, |vault| {
+        let folder = pwman_core::models::normalize_folder(&folder);
+        for id in &ids {
+            if let Some(e) = vault.get_mut(id) {
+                if e.folder != folder {
+                    e.folder = folder.clone();
+                    e.touch();
+                }
+            }
+        }
+        Ok(())
+    })
+}
+
+#[tauri::command(async)]
+pub fn add_folder(state: State<'_, AppState>, path: String) -> CmdResult<VaultView> {
+    mutate(&state, |vault| vault.add_folder(&path).map(|_| ()).map_err(Into::into))
+}
+
+#[tauri::command(async)]
+pub fn rename_folder(state: State<'_, AppState>, old: String, new: String) -> CmdResult<VaultView> {
+    mutate(&state, |vault| vault.rename_folder(&old, &new).map(|_| ()).map_err(Into::into))
+}
+
+#[tauri::command(async)]
+pub fn delete_folder(state: State<'_, AppState>, path: String) -> CmdResult<VaultView> {
+    mutate(&state, |vault| {
+        vault.delete_folder(&path);
+        Ok(())
+    })
+}
+
+#[tauri::command(async)]
+pub fn rename_tag(state: State<'_, AppState>, old: String, new: String) -> CmdResult<VaultView> {
+    mutate(&state, |vault| vault.rename_tag(&old, &new).map_err(Into::into))
+}
+
+#[tauri::command(async)]
+pub fn delete_tag(state: State<'_, AppState>, tag: String) -> CmdResult<VaultView> {
+    mutate(&state, |vault| {
+        vault.delete_tag(&tag);
+        Ok(())
+    })
+}
+
+#[tauri::command(async)]
+pub fn password_history(state: State<'_, AppState>, id: String) -> CmdResult<Vec<HistoryItem>> {
+    with_vault(&state, |vault| {
+        Ok(entry(vault, &id)?
+            .password_history
+            .iter()
+            .enumerate()
+            .map(|(index, h)| HistoryItem {
+                index,
+                changed_at: h.changed_at.clone(),
+                length: h.password.chars().count(),
+            })
+            .collect())
+    })
+}
+
+// --------------------------------------------------------------------------- passwords & 2FA
+
+#[tauri::command(async)]
+pub fn rate_password(
+    state: State<'_, AppState>,
+    password: String,
+    entry_id: Option<String>,
+    username: Option<String>,
+    title: Option<String>,
+) -> StrengthReport {
+    let password = Zeroizing::new(password);
+    let inner = state.lock();
+    let (reused, max_age) = match inner.vault.as_ref() {
+        Some(v) => (
+            v.entries
+                .iter()
+                .filter(|e| Some(&e.id) != entry_id.as_ref() && !password.is_empty() && *e.password == **password)
+                .count(),
+            v.settings.password_max_age_days,
+        ),
+        None => (0, 365),
+    };
+    let inputs: Vec<&str> = [username.as_deref(), title.as_deref()].into_iter().flatten().collect();
+    strength::evaluate(
+        &password,
+        &Context { reused_count: reused, max_age_days: max_age, user_inputs: inputs, ..Default::default() },
+    )
+}
+
+#[tauri::command(async)]
+pub fn check_master_password(password: String) -> Option<String> {
+    master_password_problem(&Zeroizing::new(password))
+}
+
+#[tauri::command(async)]
+pub fn parse_totp(text: String) -> CmdResult<Vec<TotpPreview>> {
+    Ok(totp::parse_any(&text)?.iter().map(dto::totp_preview).collect())
+}
+
+fn previews_from_texts(texts: Vec<String>) -> CmdResult<Vec<TotpPreview>> {
+    if texts.is_empty() {
+        return Err("No QR code found. Make sure the whole QR code is visible and not too small.".into());
+    }
+    let mut previews = Vec::new();
+    for t in &texts {
+        if let Ok(configs) = totp::parse_any(t) {
+            previews.extend(configs.iter().map(dto::totp_preview));
+        }
+    }
+    if previews.is_empty() {
+        return Err("A QR code was found, but it is not a 2FA setup code.".into());
+    }
+    Ok(previews)
+}
+
+/// Read a 2FA QR code from the screen, the clipboard or an image file.
+#[tauri::command(async)]
+pub fn scan_qr(app: AppHandle, source: String) -> CmdResult<Option<Vec<TotpPreview>>> {
+    let texts = match source.as_str() {
+        "screen" => {
+            // Hide PwMan from the capture so its window doesn't cover the code.
+            let window = app.get_webview_window("main");
+            let protected =
+                app.state::<AppState>().lock().vault.as_ref().is_some_and(|v| v.settings.screen_capture_protection);
+            if let Some(w) = &window {
+                let _ = w.set_content_protected(true);
+            }
+            std::thread::sleep(Duration::from_millis(150));
+            let shot = platform::capture_screen();
+            if let Some(w) = &window {
+                let _ = w.set_content_protected(protected);
+            }
+            let (w, h, pixels) = shot?;
+            qr::decode_pixels(w, h, &pixels, true)
+        }
+        "clipboard" => {
+            let state = app.state::<AppState>();
+            let Some((w, h, pixels)) = state.clipboard.image()? else {
+                return Err(if cfg!(windows) {
+                    "The clipboard has no image. Snip the QR code first (Win+Shift+S), then click this button again."
+                } else {
+                    "The clipboard has no image. Take a screenshot of the QR code first."
+                }
+                .into());
+            };
+            qr::decode_pixels(w, h, &pixels, false)
+        }
+        "file" => {
+            let Some(path) = picked(
+                file_dialog(&app)
+                    .set_title("Open QR code image")
+                    .add_filter("Images", &["png", "jpg", "jpeg", "bmp", "gif", "webp"])
+                    .blocking_pick_file(),
+            ) else {
+                return Ok(None);
+            };
+            qr::decode_image_file(&path)?
+        }
+        _ => return Err("Unknown QR source.".into()),
+    };
+    previews_from_texts(texts).map(Some)
+}
+
+#[derive(Deserialize)]
+pub struct GenerateRequest {
+    pub mode: String,
+    pub password: GeneratorOptions,
+    pub passphrase: PassphraseOptions,
+}
+
+#[derive(Serialize)]
+pub struct Generated {
+    pub value: String,
+    pub entropy_bits: f64,
+    pub report: StrengthReport,
+}
+
+#[tauri::command(async)]
+pub fn generate(state: State<'_, AppState>, request: GenerateRequest) -> CmdResult<Generated> {
+    let passphrase = request.mode == "passphrase";
+    let (value, bits) = if passphrase {
+        (generator::generate_passphrase(&request.passphrase)?, request.passphrase.entropy_bits())
+    } else {
+        (generator::generate_password(&request.password)?, request.password.entropy_bits())
+    };
+    {
+        let mut inner = state.lock();
+        inner.config.generator_mode = if passphrase { "passphrase".into() } else { "password".into() };
+        inner.config.generator = request.password;
+        inner.config.passphrase = request.passphrase;
+        inner.save_config();
+    }
+    let report = strength::evaluate_password(&value);
+    Ok(Generated { value, entropy_bits: bits, report })
+}
+
+#[tauri::command(async)]
+pub fn generator_defaults() -> GeneratorSettings {
+    GeneratorSettings {
+        mode: "password".into(),
+        password: GeneratorOptions::default(),
+        passphrase: PassphraseOptions::default(),
+    }
+}
+
+// --------------------------------------------------------------------------- report & settings
+
+#[tauri::command(async)]
+pub fn security_report(state: State<'_, AppState>) -> CmdResult<ReportView> {
+    with_vault(&state, |vault| Ok(dto::report_view(vault)))
+}
+
+#[tauri::command(async)]
+pub fn update_settings(app: AppHandle, settings: pwman_core::VaultSettings) -> CmdResult<VaultView> {
+    let state = app.state::<AppState>();
+    let view = mutate(&state, |vault| {
+        let mut settings = settings;
+        settings.extra = vault.settings.extra.clone();
+        settings.sanitize();
+        vault.settings = settings;
+        Ok(())
+    })?;
+    state::apply_window_settings(&app);
+    Ok(view)
+}
+
+// --------------------------------------------------------------------------- import / export
+
+fn dedup_key(e: &Entry) -> (String, String, String) {
+    (e.title.to_lowercase(), e.username.to_lowercase(), e.password.clone())
+}
+
+#[tauri::command(async)]
+pub fn import_pick(app: AppHandle) -> CmdResult<Option<ImportPreview>> {
+    if app.state::<AppState>().lock().vault.is_none() {
+        return Err("The vault is locked.".into());
+    }
+    let Some(path) = picked(
+        file_dialog(&app)
+            .set_title("Import passwords from CSV")
+            .set_directory(home_dir())
+            .add_filter("CSV files", &["csv", "txt"])
+            .add_filter("All files", &["*"])
+            .blocking_pick_file(),
+    ) else {
+        return Ok(None);
+    };
+    let result = csv_io::parse_csv_file(&path)?;
+    let state = app.state::<AppState>();
+    let mut inner = state.lock();
+    let vault = inner.vault()?;
+    let mut seen: std::collections::HashSet<_> = vault.entries.iter().map(dedup_key).collect();
+    let (mut new, mut duplicates) = (Vec::new(), 0);
+    for e in result.entries {
+        if seen.insert(dedup_key(&e)) {
+            new.push(e);
+        } else {
+            duplicates += 1;
+        }
+    }
+    let preview = ImportPreview {
+        file_name: path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+        path: path.to_string_lossy().into_owned(),
+        new_count: new.len(),
+        with_2fa: new.iter().filter(|e| e.totp.is_some()).count(),
+        duplicates,
+        skipped: result.skipped,
+        warnings: result.warnings,
+        sample: new
+            .iter()
+            .take(200)
+            .map(|e| dto::ImportSample {
+                title: e.title.clone(),
+                username: e.username.clone(),
+                folder: e.folder.clone(),
+                has_totp: e.totp.is_some(),
+            })
+            .collect(),
+    };
+    inner.pending_import = Some(PendingImport { path, entries: new });
+    Ok(Some(preview))
+}
+
+#[derive(Serialize)]
+pub struct ImportDone {
+    pub message: String,
+    pub view: VaultView,
+}
+
+#[tauri::command(async)]
+pub fn import_commit(state: State<'_, AppState>, delete_file: bool) -> CmdResult<ImportDone> {
+    let mut inner = state.lock();
+    let pending = inner.pending_import.take().ok_or("Nothing to import.")?;
+    let vault = inner.vault_mut()?;
+    let count = pending.entries.len();
+    for e in pending.entries {
+        vault.add(e);
+    }
+    save(vault)?;
+    let mut message = format!("Imported {count} {}.", if count == 1 { "entry" } else { "entries" });
+    if delete_file {
+        match std::fs::remove_file(&pending.path) {
+            Ok(()) => message.push_str(" The CSV file was deleted."),
+            Err(e) => message.push_str(&format!(" Could not delete the CSV file: {e}")),
+        }
+    }
+    Ok(ImportDone { message, view: dto::vault_view(vault) })
+}
+
+#[tauri::command(async)]
+pub fn import_cancel(state: State<'_, AppState>) {
+    if let Some(mut p) = state.lock().pending_import.take() {
+        for e in &mut p.entries {
+            e.wipe();
+        }
+    }
+}
+
+#[tauri::command(async)]
+pub fn verify_master_password(state: State<'_, AppState>, password: String) -> CmdResult<bool> {
+    let password = Zeroizing::new(password);
+    with_vault(&state, |vault| Ok(vault.verify_master_password(&password)))
+}
+
+#[tauri::command(async)]
+pub fn export_csv(app: AppHandle, password: String) -> CmdResult<Option<String>> {
+    let password = Zeroizing::new(password);
+    let state = app.state::<AppState>();
+    let ok = with_vault(&state, |vault| Ok(vault.verify_master_password(&password)))?;
+    if !ok {
+        return Err(CmdError { code: "wrong_secret", message: "Incorrect master password.".into() });
+    }
+    let Some(path) = picked(
+        file_dialog(&app)
+            .set_title("Export passwords")
+            .set_directory(home_dir())
+            .set_file_name("pwman-export.csv")
+            .add_filter("CSV files", &["csv"])
+            .blocking_save_file(),
+    ) else {
+        return Ok(None);
+    };
+    let path = with_extension(path, "csv");
+    let (text, count) =
+        with_vault(&state, |vault| Ok((Zeroizing::new(csv_io::export_csv_text(&vault.entries)), vault.entries.len())))?;
+    let mut bytes = Zeroizing::new(Vec::with_capacity(text.len() + 3));
+    bytes.extend_from_slice(b"\xef\xbb\xbf"); // BOM so Excel reads UTF-8
+    bytes.extend_from_slice(text.as_bytes());
+    std::fs::write(&path, &*bytes).map_err(|e| format!("Export failed: {e}"))?;
+    Ok(Some(format!("Exported {count} {} to {}.", if count == 1 { "entry" } else { "entries" }, path.display())))
+}
+
+#[tauri::command(async)]
+pub fn backup_copy(app: AppHandle) -> CmdResult<Option<String>> {
+    let state = app.state::<AppState>();
+    let name = with_vault(&state, |vault| Ok(stem(vault.path())))?;
+    let Some(path) = picked(
+        file_dialog(&app)
+            .set_title("Save encrypted backup copy")
+            .set_directory(home_dir())
+            .set_file_name(format!("{name}-backup.{FILE_SUFFIX}"))
+            .add_filter("PwMan vault", &[FILE_SUFFIX])
+            .blocking_save_file(),
+    ) else {
+        return Ok(None);
+    };
+    let path = with_extension(path, FILE_SUFFIX);
+    with_vault(&state, |vault| vault.save_copy(&path).map_err(|e| CmdError::from(format!("Backup failed: {e}"))))?;
+    Ok(Some("Encrypted backup saved. It opens with your master password or recovery key.".into()))
+}
+
+#[tauri::command(async)]
+pub fn open_backups_folder(state: State<'_, AppState>) -> CmdResult<()> {
+    let dir = with_vault(&state, |vault| Ok(vault.backup_dir()))?;
+    std::fs::create_dir_all(&dir).map_err(|e| format!("Couldn't create the backup folder: {e}"))?;
+    tauri_plugin_opener::open_path(&dir, None::<&str>).map_err(|e| format!("Couldn't open the folder: {e}"))?;
+    Ok(())
+}
+
+#[tauri::command(async)]
+pub fn open_data_folder() -> CmdResult<()> {
+    let dir = config::data_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| format!("Couldn't create the folder: {e}"))?;
+    tauri_plugin_opener::open_path(&dir, None::<&str>).map_err(|e| format!("Couldn't open the folder: {e}"))?;
+    Ok(())
+}
+
+/// Open a website in the default browser. Only http(s) addresses are opened.
+#[tauri::command(async)]
+pub fn open_url(url: String) -> CmdResult<()> {
+    let url = url.trim();
+    let full = if url.contains("://") { url.to_string() } else { format!("https://{url}") };
+    let scheme = full.split("://").next().unwrap_or("").to_lowercase();
+    if scheme != "http" && scheme != "https" {
+        return Err(format!("Only http:// and https:// addresses are opened.\n\n{url}").into());
+    }
+    tauri_plugin_opener::open_url(&full, None::<&str>).map_err(|e| format!("Couldn't open the browser: {e}"))?;
+    Ok(())
+}
+
+// --------------------------------------------------------------------------- self-test
+
+#[tauri::command(async)]
+pub fn self_test_report(state: State<'_, AppState>, ok: bool, details: String) {
+    if let Some(test) = &state.self_test {
+        test.ui_result(ok, details);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn master_password_rules() {
+        assert!(master_password_problem("short").unwrap().contains("at least 8"));
+        assert!(master_password_problem("password1").unwrap().contains("too easy"));
+        assert!(master_password_problem("correct horse battery staple").is_none());
+    }
+
+    #[test]
+    fn extensions() {
+        assert_eq!(with_extension(PathBuf::from("a/b"), "pwm"), PathBuf::from("a/b.pwm"));
+        assert_eq!(with_extension(PathBuf::from("a/b.PWM"), "pwm"), PathBuf::from("a/b.PWM"));
+    }
+}

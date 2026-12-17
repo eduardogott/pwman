@@ -1,0 +1,469 @@
+<script lang="ts">
+  import { onDestroy, onMount } from "svelte";
+  import { api, errorMessage } from "../lib/api";
+  import { confirm } from "../lib/actions";
+  import { avatarColor, avatarLetter, formatCode } from "../lib/format";
+  import type { CustomField, EntryEdit, StrengthReport, TotpPreview } from "../lib/types";
+  import { ui } from "../lib/ui.svelte";
+  import Icon from "../components/Icon.svelte";
+  import Modal from "../components/Modal.svelte";
+  import PasswordInput from "../components/PasswordInput.svelte";
+  import StrengthBar from "../components/StrengthBar.svelte";
+  import TagInput from "../components/TagInput.svelte";
+  import ChooseTotpDialog from "./ChooseTotpDialog.svelte";
+  import GeneratorDialog from "./GeneratorDialog.svelte";
+
+  let { id = null, folder = "", close }: { id?: string | null; folder?: string; close: (id: string | null) => void } = $props();
+
+  // svelte-ignore state_referenced_locally
+  let edit = $state<EntryEdit>({
+    id: null, title: "", username: "", password: "", url: "", notes: "",
+    favorite: false, folder, tags: [], fields: [], totp: "",
+  });
+  let original = "";
+  // svelte-ignore state_referenced_locally
+  let loaded = $state(id === null);
+  let busy = $state(false);
+  let error = $state<string | null>(null);
+  let report = $state<StrengthReport | null>(null);
+  let totp = $state<TotpPreview[]>([]);
+  let totpError = $state<string | null>(null);
+  let remaining = $state(0);
+  let scanning = $state<string | null>(null);
+
+  const folders = $derived(ui.view?.folders.map((f) => f.path) ?? []);
+  const allTags = $derived(ui.view?.tags.map((t) => t.name) ?? []);
+
+  onMount(async () => {
+    if (id) {
+      try {
+        edit = await api.entryForEdit(id);
+      } catch (e) {
+        ui.error(e);
+        close(null);
+        return;
+      }
+    }
+    original = JSON.stringify($state.snapshot(edit));
+    loaded = true;
+  });
+
+  // Live password rating.
+  let rateTimer: ReturnType<typeof setTimeout> | undefined;
+  let rateSeq = 0;
+  $effect(() => {
+    const { password, username, title } = edit;
+    clearTimeout(rateTimer);
+    if (!password) {
+      report = null;
+      return;
+    }
+    const mine = ++rateSeq;
+    rateTimer = setTimeout(async () => {
+      const r = await api.ratePassword(password, id, username, title).catch(() => null);
+      if (mine === rateSeq) report = r;
+    }, 120);
+  });
+
+  // Live 2FA preview.
+  let totpTimer: ReturnType<typeof setTimeout> | undefined;
+  let totpSeq = 0;
+  function parseTotp(text: string, delay: number) {
+    clearTimeout(totpTimer);
+    if (!text.trim()) {
+      totp = [];
+      totpError = null;
+      return;
+    }
+    const mine = ++totpSeq;
+    totpTimer = setTimeout(async () => {
+      try {
+        const previews = await api.parseTotp(text);
+        if (mine !== totpSeq) return;
+        totp = previews;
+        totpError = null;
+        remaining = previews[0]?.remaining ?? 0;
+      } catch (e) {
+        if (mine !== totpSeq) return;
+        totp = [];
+        totpError = errorMessage(e);
+      }
+    }, delay);
+  }
+
+  $effect(() => {
+    parseTotp(edit.totp, 150);
+  });
+
+  const tick = setInterval(() => {
+    if (!totp.length) return;
+    remaining -= 1;
+    if (remaining <= 0) parseTotp(edit.totp, 0);
+  }, 1000);
+  onDestroy(() => {
+    clearInterval(tick);
+    clearTimeout(rateTimer);
+    clearTimeout(totpTimer);
+  });
+
+  async function useTotp(previews: TotpPreview[]) {
+    let uri: string | null = previews[0].uri;
+    if (previews.length > 1) uri = await ui.open<string>(ChooseTotpDialog, { previews });
+    if (!uri) return;
+    const chosen = previews.find((p) => p.uri === uri) ?? previews[0];
+    edit.totp = uri;
+    if (!edit.title.trim() && chosen.issuer) edit.title = chosen.issuer;
+    if (!edit.username.trim() && chosen.account) edit.username = chosen.account;
+  }
+
+  async function scan(source: "screen" | "clipboard" | "file") {
+    scanning = source;
+    totpError = null;
+    try {
+      const previews = await api.scanQr(source);
+      if (previews?.length) await useTotp(previews);
+    } catch (e) {
+      totpError = errorMessage(e);
+    } finally {
+      scanning = null;
+    }
+  }
+
+  async function generate() {
+    const value = await ui.open<string>(GeneratorDialog, { picker: true });
+    if (value) edit.password = value;
+  }
+
+  function addField(hidden: boolean) {
+    edit.fields = [...edit.fields, { name: "", value: "", hidden } satisfies CustomField];
+    setTimeout(() => {
+      const inputs = document.querySelectorAll<HTMLInputElement>(".field-name");
+      inputs[inputs.length - 1]?.focus();
+    });
+  }
+
+  function removeField(i: number) {
+    edit.fields = edit.fields.filter((_, j) => j !== i);
+  }
+
+  async function save() {
+    if (busy || !loaded) return;
+    if (!edit.title.trim()) {
+      error = "Please give this entry a name.";
+      document.getElementById("ed-title")?.focus();
+      return;
+    }
+    if (totpError && edit.totp.trim()) {
+      error = "The 2FA setup key is not valid. Fix it or remove it.";
+      return;
+    }
+    busy = true;
+    error = null;
+    try {
+      const result = await api.saveEntry($state.snapshot(edit));
+      ui.setView(result.view);
+      if (result.save_error) ui.toast(result.save_error, "error");
+      else ui.toast(id ? "Changes saved." : `Added “${edit.title.trim()}”.`);
+      close(result.id);
+    } catch (e) {
+      error = errorMessage(e);
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function cancel() {
+    if (busy) return;
+    const dirty = loaded && JSON.stringify($state.snapshot(edit)) !== original;
+    if (dirty && !(await confirm("Discard changes?", "Your changes to this entry will be lost.", "Discard", true))) return;
+    close(null);
+  }
+
+  function onkeydown(e: KeyboardEvent) {
+    const mod = e.ctrlKey || e.metaKey;
+    if (mod && (e.key.toLowerCase() === "s" || e.key === "Enter")) {
+      e.preventDefault();
+      void save();
+    } else if (mod && e.key.toLowerCase() === "g") {
+      e.preventDefault();
+      void generate();
+    }
+  }
+</script>
+
+<Modal title={id ? "Edit entry" : "New entry"} width={660} onclose={cancel} {busy}>
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div class="editor" {onkeydown}>
+    <div class="title-row">
+      <span class="avatar big" style="background: {avatarColor(edit.title)}">{avatarLetter(edit.title)}</span>
+      <div class="grow">
+        <label class="field-label" for="ed-title">Name</label>
+        <input id="ed-title" class="input title" bind:value={edit.title} placeholder="e.g. GitHub" spellcheck="false" data-autofocus />
+      </div>
+      <label class="check fav" title="Favorites are listed first">
+        <input type="checkbox" bind:checked={edit.favorite} />
+        <Icon name={edit.favorite ? "star-filled" : "star"} size={17} /> Favorite
+      </label>
+    </div>
+
+    <div class="two">
+      <div>
+        <label class="field-label" for="ed-user">Username or email</label>
+        <input id="ed-user" class="input" bind:value={edit.username} spellcheck="false" autocomplete="off" />
+      </div>
+      <div>
+        <label class="field-label" for="ed-url">Website</label>
+        <input id="ed-url" class="input" bind:value={edit.url} placeholder="example.com" spellcheck="false" />
+      </div>
+    </div>
+
+    <div>
+      <label class="field-label" for="ed-password">Password</label>
+      <div class="with-btn">
+        <div class="grow"><PasswordInput id="ed-password" bind:value={edit.password} /></div>
+        <button class="btn" onclick={generate} title="Password generator (Ctrl+G)"><Icon name="dice" size={17} /> Generate</button>
+      </div>
+      <div class="meter">
+        {#if report}
+          <StrengthBar score={report.score} label={report.label} compact />
+          <p class="hint">
+            {#if report.reused_count > 0}<span class="error-text">Also used by {report.reused_count === 1 ? "another entry" : `${report.reused_count} other entries`}.</span>{/if}
+            {report.feedback[0] ?? `Would take ${report.crack_time} to crack.`}
+          </p>
+        {/if}
+      </div>
+    </div>
+
+    <section class="totp card">
+      <div class="totp-head">
+        <span class="field-label"><Icon name="shield" size={14} /> 2FA code (authenticator)</span>
+        {#if edit.totp}<button class="btn link" onclick={() => (edit.totp = "")}>Remove</button>{/if}
+      </div>
+      <PasswordInput bind:value={edit.totp} placeholder="Paste the setup key or otpauth:// link" showCaps={false} invalid={totpError !== null && edit.totp.trim() !== ""} />
+      <div class="scan">
+        <button class="btn" onclick={() => scan("screen")} disabled={scanning !== null} title="Find a QR code anywhere on your screen">
+          <Icon name="monitor" size={16} /> {scanning === "screen" ? "Scanning…" : "Scan QR on screen"}
+        </button>
+        <button class="btn" onclick={() => scan("clipboard")} disabled={scanning !== null} title="Read a QR code from a copied image or screenshot">
+          <Icon name="clipboard" size={16} /> From clipboard
+        </button>
+        <button class="btn" onclick={() => scan("file")} disabled={scanning !== null} title="Read a QR code from an image file">
+          <Icon name="image" size={16} /> Image file…
+        </button>
+      </div>
+      {#if totpError && (edit.totp.trim() || scanning === null)}
+        <p class="hint error-text">{totpError}</p>
+      {:else if totp.length}
+        <div class="totp-ok">
+          <Icon name="check" size={16} />
+          <span><strong>{totp[0].issuer || edit.title || "2FA"}</strong>{totp[0].account ? ` · ${totp[0].account}` : ""}</span>
+          <span class="code mono">{formatCode(totp[0].code)}</span>
+          <span class="hint">{remaining}s</span>
+          {#if totp.length > 1}<button class="btn link" onclick={() => useTotp(totp)}>Choose account ({totp.length})…</button>{/if}
+        </div>
+      {:else}
+        <p class="hint">
+          On the website, turn on two-factor authentication with an “authenticator app”. Show the QR code on screen and click
+          <em>Scan QR on screen</em>, or copy the setup key and paste it above.
+        </p>
+      {/if}
+    </section>
+
+    <div class="two">
+      <div>
+        <label class="field-label" for="ed-folder">Folder</label>
+        <input id="ed-folder" class="input" bind:value={edit.folder} list="ed-folders" placeholder="No folder" spellcheck="false" />
+        <datalist id="ed-folders">
+          {#each folders as f (f)}<option value={f}></option>{/each}
+        </datalist>
+      </div>
+      <div>
+        <label class="field-label" for="ed-tags">Tags</label>
+        <TagInput id="ed-tags" bind:tags={edit.tags} suggestions={allTags} />
+      </div>
+    </div>
+
+    <div>
+      <span class="field-label">Custom fields</span>
+      {#each edit.fields as field, i (i)}
+        <div class="field-row">
+          <input class="input field-name" bind:value={field.name} placeholder="Name (e.g. PIN)" spellcheck="false" aria-label="Field name" />
+          <div class="grow">
+            {#if field.hidden}
+              <PasswordInput bind:value={field.value} placeholder="Value" showCaps={false} />
+            {:else}
+              <input class="input" bind:value={field.value} placeholder="Value" spellcheck="false" aria-label="Field value" />
+            {/if}
+          </div>
+          <button
+            class="icon-btn"
+            class:active={field.hidden}
+            title={field.hidden ? "Hidden like a password - click to make it visible" : "Visible - click to hide it like a password"}
+            onclick={() => (field.hidden = !field.hidden)}
+          >
+            <Icon name={field.hidden ? "eye-off" : "eye"} size={17} />
+          </button>
+          <button class="icon-btn" title="Remove field" onclick={() => removeField(i)}><Icon name="trash" size={17} /></button>
+        </div>
+      {/each}
+      <div class="add-fields">
+        <button class="btn" onclick={() => addField(false)}><Icon name="plus" size={16} /> Text field</button>
+        <button class="btn" onclick={() => addField(true)}><Icon name="lock" size={16} /> Hidden field</button>
+      </div>
+    </div>
+
+    <div>
+      <label class="field-label" for="ed-notes">Notes</label>
+      <textarea id="ed-notes" class="input" bind:value={edit.notes} rows="3" spellcheck="false"></textarea>
+    </div>
+
+    {#if error}<p class="error-text">{error}</p>{/if}
+  </div>
+  {#snippet footer()}
+    <span class="hint keys"><kbd>Ctrl</kbd>+<kbd>S</kbd> to save</span>
+    <button class="btn" onclick={cancel} disabled={busy}>Cancel</button>
+    <button class="btn primary" onclick={save} disabled={busy || !loaded}>{busy ? "Saving…" : "Save"}</button>
+  {/snippet}
+</Modal>
+
+<style>
+  .editor {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+  }
+
+  .title-row {
+    display: flex;
+    align-items: flex-end;
+    gap: 14px;
+  }
+
+  .avatar.big {
+    width: 46px;
+    height: 46px;
+    border-radius: 12px;
+    font-size: 20px;
+  }
+
+  .title {
+    font-size: 16px;
+    font-weight: 600;
+  }
+
+  .fav {
+    height: 36px;
+    color: var(--muted);
+    font-weight: 500;
+  }
+
+  .fav input {
+    display: none;
+  }
+
+  .fav:has(input:checked) {
+    color: #e3a008;
+  }
+
+  .grow {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .two {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 14px;
+  }
+
+  .with-btn {
+    display: flex;
+    gap: 8px;
+    align-items: flex-start;
+  }
+
+  .with-btn .btn {
+    height: 36px;
+  }
+
+  .meter {
+    min-height: 40px;
+    margin-top: 8px;
+  }
+
+  .meter .hint {
+    margin-top: 3px;
+  }
+
+  .totp {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 12px 14px 14px;
+    background: var(--bg);
+  }
+
+  .totp-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .totp-head .field-label {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin: 0;
+  }
+
+  .scan {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  .totp-ok {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    color: var(--success);
+    font-size: 13.5px;
+  }
+
+  .totp-ok span {
+    color: var(--text);
+  }
+
+  .totp-ok .code {
+    margin-left: auto;
+    font-size: 16px;
+    font-weight: 600;
+    letter-spacing: 0.05em;
+  }
+
+  .totp-ok .hint {
+    color: var(--muted);
+    min-width: 28px;
+  }
+
+  .field-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-bottom: 8px;
+  }
+
+  .field-name {
+    width: 190px;
+    flex: none;
+  }
+
+  .add-fields {
+    display: flex;
+    gap: 8px;
+  }
+
+  .keys {
+    margin-right: auto;
+  }
+</style>

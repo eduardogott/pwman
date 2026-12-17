@@ -1,0 +1,354 @@
+<script lang="ts">
+  import { tick } from "svelte";
+  import * as A from "../lib/actions";
+  import { avatarColor, avatarLetter, MOD, strengthVar } from "../lib/format";
+  import { contextMenu } from "../lib/menu.svelte";
+  import type { EntrySummary } from "../lib/types";
+  import { ui } from "../lib/ui.svelte";
+  import Icon from "./Icon.svelte";
+
+  let listEl: HTMLDivElement;
+  const entries = $derived(ui.visibleEntries);
+
+  const heading = $derived.by(() => {
+    const f = ui.filter;
+    switch (f.kind) {
+      case "all": return "All items";
+      case "favorites": return "Favorites";
+      case "totp": return "2FA codes";
+      case "weak": return "Weak passwords";
+      case "reused": return "Reused passwords";
+      case "old": return "Old passwords";
+      case "nofolder": return "No folder";
+      case "folder": return f.path.split("/").pop() ?? f.path;
+      case "tag": return `#${f.name}`;
+    }
+  });
+
+  function subtitle(e: EntrySummary): string {
+    return e.username || e.host || (ui.filter.kind === "folder" ? "" : e.folder) || "";
+  }
+
+  function issue(e: EntrySummary): string | null {
+    if (e.weak) return `Weak password (${e.score}/100)`;
+    if (e.reused) return "Password used in more than one entry";
+    if (e.old) return "Old password - consider changing it";
+    return null;
+  }
+
+  async function select(id: string) {
+    ui.selectedId = id;
+    await tick();
+    listEl?.querySelector<HTMLElement>(`[data-id="${CSS.escape(id)}"]`)?.scrollIntoView({ block: "nearest" });
+  }
+
+  function onkeydown(e: KeyboardEvent) {
+    if (!entries.length) return;
+    const idx = entries.findIndex((x) => x.id === ui.selectedId);
+    const page = Math.max(1, Math.floor((listEl?.clientHeight ?? 600) / 58) - 1);
+    let next: number | null = null;
+    if (e.key === "ArrowDown") next = idx < 0 ? 0 : Math.min(entries.length - 1, idx + 1);
+    else if (e.key === "ArrowUp") next = idx < 0 ? 0 : Math.max(0, idx - 1);
+    else if (e.key === "Home") next = 0;
+    else if (e.key === "End") next = entries.length - 1;
+    else if (e.key === "PageDown") next = Math.min(entries.length - 1, Math.max(idx, 0) + page);
+    else if (e.key === "PageUp") next = Math.max(0, idx - page);
+    else if (e.key === "Enter" && idx >= 0) {
+      e.preventDefault();
+      void A.editEntry(entries[idx].id);
+      return;
+    }
+    if (next !== null) {
+      e.preventDefault();
+      void select(entries[next].id);
+    }
+  }
+
+  function rowMenu(e: MouseEvent, entry: EntrySummary) {
+    ui.selectedId = entry.id;
+    contextMenu.show(e, [
+      { label: "Copy password", icon: "key", shortcut: `${MOD}+C`, action: () => A.copyPassword(entry.id), disabled: !entry.has_password },
+      { label: "Copy username", icon: "user", shortcut: `${MOD}+B`, action: () => A.copyUsername(entry.id), disabled: !entry.username },
+      { label: "Copy 2FA code", icon: "shield", shortcut: `${MOD}+T`, action: () => A.copyTotp(entry.id), disabled: !entry.has_totp },
+      { label: "Open website", icon: "external", shortcut: `${MOD}+U`, action: () => A.openWebsite(entry.id), disabled: !entry.url },
+      { separator: true },
+      { label: "Edit", icon: "edit", shortcut: "Enter", action: () => A.editEntry(entry.id) },
+      { label: entry.favorite ? "Remove from favorites" : "Add to favorites", icon: entry.favorite ? "star-filled" : "star", action: () => A.toggleFavorite(entry.id) },
+      { label: "Move to folder…", icon: "move", action: () => A.moveEntries([entry.id]) },
+      { label: "Show password in large type", icon: "type", action: () => A.largeType(entry.id), disabled: !entry.has_password },
+      { separator: true },
+      { label: "Delete…", icon: "trash", shortcut: "Del", danger: true, action: () => A.deleteEntry(entry.id) },
+    ]);
+  }
+</script>
+
+<section class="list-pane">
+  <div class="search-row">
+    <div class="search input">
+      <Icon name="search" size={16} />
+      <input
+        id="search"
+        bind:value={ui.search}
+        placeholder="Search"
+        spellcheck="false"
+        autocomplete="off"
+        onkeydown={(e) => {
+          if (e.key === "Escape" && ui.search) {
+            e.preventDefault();
+            ui.search = "";
+          } else if (e.key === "ArrowDown" || e.key === "Enter") {
+            e.preventDefault();
+            if (entries.length) void select(ui.selectedId && entries.some((x) => x.id === ui.selectedId) ? ui.selectedId : entries[0].id);
+            listEl?.focus();
+          }
+        }}
+      />
+      {#if ui.search}
+        <button class="clear" title="Clear search (Esc)" onclick={() => (ui.search = "")}><Icon name="x" size={14} /></button>
+      {:else}
+        <kbd class="hint-key">{MOD}+F</kbd>
+      {/if}
+    </div>
+    <button class="btn primary new" title="New entry ({MOD}+N)" onclick={A.newEntry}><Icon name="plus" size={17} /> New</button>
+  </div>
+
+  <div class="heading">
+    <span class="heading-title">{heading}</span>
+    <span class="heading-count">{entries.length}</span>
+  </div>
+
+  <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+  <div class="entries" role="listbox" aria-label="Entries" tabindex="0" bind:this={listEl} {onkeydown}>
+    {#each entries as e (e.id)}
+      {@const problem = issue(e)}
+      <div
+        class="entry-row"
+        class:selected={ui.selectedId === e.id}
+        data-id={e.id}
+        role="option"
+        aria-selected={ui.selectedId === e.id}
+        tabindex="-1"
+        draggable="true"
+        onmousedown={() => (ui.selectedId = e.id)}
+        ondblclick={() => A.editEntry(e.id)}
+        oncontextmenu={(ev) => rowMenu(ev, e)}
+        ondragstart={(ev) => {
+          ev.dataTransfer?.setData("application/x-pwman-entry", e.id);
+          if (ev.dataTransfer) ev.dataTransfer.effectAllowed = "move";
+        }}
+      >
+        <span class="avatar" style="background: {avatarColor(e.title)}">{avatarLetter(e.title)}</span>
+        <span class="text">
+          <span class="title">{e.title}</span>
+          <span class="sub">{subtitle(e) || "\u00a0"}</span>
+        </span>
+        <span class="marks">
+          {#if e.favorite}<span class="fav" title="Favorite"><Icon name="star-filled" size={14} /></span>{/if}
+          {#if e.has_totp}<span title="Has 2FA code"><Icon name="shield" size={14} /></span>{/if}
+          {#if problem}<span class="dot" style="background: {e.weak ? strengthVar(e.label) : 'var(--strength-fair)'}" title={problem}></span>{/if}
+        </span>
+      </div>
+    {:else}
+      <div class="empty">
+        {#if ui.view?.counts.all === 0}
+          <Icon name="key" size={34} stroke={1.4} />
+          <strong>Your vault is empty</strong>
+          <p>Add your first password, or bring them over from your browser or another password manager.</p>
+          <button class="btn primary" onclick={A.newEntry}><Icon name="plus" size={16} /> Add a password</button>
+          <button class="btn" onclick={A.importCsv}><Icon name="import" size={16} /> Import from CSV…</button>
+        {:else if ui.search}
+          <Icon name="search" size={30} stroke={1.4} />
+          <strong>No matches</strong>
+          <p>Nothing matches “{ui.search}”{ui.filter.kind !== "all" ? ` in ${heading}` : ""}.</p>
+          {#if ui.filter.kind !== "all"}<button class="btn" onclick={() => (ui.filter = { kind: "all" })}>Search all items</button>{/if}
+        {:else}
+          <Icon name="check" size={30} stroke={1.4} />
+          <strong>Nothing here</strong>
+          <p>
+            {#if ui.filter.kind === "weak" || ui.filter.kind === "reused" || ui.filter.kind === "old"}No problems in this list. Nice work!{:else if ui.filter.kind === "favorites"}Mark entries with a star to see them here.{:else}No entries yet.{/if}
+          </p>
+        {/if}
+      </div>
+    {/each}
+  </div>
+</section>
+
+<style>
+  .list-pane {
+    display: flex;
+    flex-direction: column;
+    width: 330px;
+    flex: none;
+    border-right: 1px solid var(--border);
+    background: var(--surface);
+  }
+
+  .search-row {
+    display: flex;
+    gap: 8px;
+    padding: 12px 12px 8px;
+  }
+
+  .search {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 0 8px 0 10px;
+    color: var(--faint);
+  }
+
+  .search input {
+    flex: 1;
+    min-width: 0;
+    height: 34px;
+    border: none;
+    background: none;
+    outline: none;
+    color: var(--text);
+  }
+
+  .hint-key {
+    font-size: 11px;
+    color: var(--faint);
+    white-space: nowrap;
+  }
+
+  .clear {
+    display: flex;
+    padding: 3px;
+    border: none;
+    border-radius: 50%;
+    background: var(--surface-alt);
+    color: var(--muted);
+    cursor: pointer;
+  }
+
+  .new {
+    height: 36px;
+    padding: 0 12px;
+  }
+
+  .heading {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    padding: 6px 16px 8px;
+  }
+
+  .heading-title {
+    font-weight: 650;
+    font-size: 15px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .heading-count {
+    color: var(--faint);
+    font-size: 13px;
+  }
+
+  .entries {
+    flex: 1;
+    overflow-y: auto;
+    padding: 0 8px 10px;
+  }
+
+  .entries:focus-visible {
+    outline: none;
+  }
+
+  .entry-row {
+    display: flex;
+    align-items: center;
+    gap: 11px;
+    height: 54px;
+    padding: 0 10px;
+    border-radius: 9px;
+    cursor: default;
+  }
+
+  .entry-row:hover {
+    background: var(--hover);
+  }
+
+  .entry-row.selected {
+    background: var(--selection);
+  }
+
+  .entries:focus-visible .entry-row.selected {
+    box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--accent) 55%, transparent);
+  }
+
+  .text {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-width: 0;
+    line-height: 1.3;
+  }
+
+  .title {
+    font-weight: 600;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .sub {
+    color: var(--muted);
+    font-size: 12.5px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .marks {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--faint);
+  }
+
+  .fav {
+    color: #e3a008;
+    display: flex;
+  }
+
+  .marks span {
+    display: flex;
+  }
+
+  .dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+  }
+
+  .empty {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+    padding: 50px 24px;
+    color: var(--faint);
+    text-align: center;
+  }
+
+  .empty strong {
+    color: var(--text);
+    font-size: 15px;
+  }
+
+  .empty p {
+    color: var(--muted);
+    font-size: 13px;
+    margin-bottom: 8px;
+  }
+
+  .empty .btn {
+    width: 200px;
+  }
+</style>

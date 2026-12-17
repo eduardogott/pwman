@@ -1,0 +1,376 @@
+<script lang="ts">
+  import * as A from "../lib/actions";
+  import { contextMenu } from "../lib/menu.svelte";
+  import type { FolderInfo } from "../lib/types";
+  import { ui, type Filter } from "../lib/ui.svelte";
+  import Icon from "./Icon.svelte";
+  import Logo from "./Logo.svelte";
+  import ScoreRing from "./ScoreRing.svelte";
+
+  const view = $derived(ui.view!);
+  let dropTarget = $state<string | null>(null);
+
+  function same(a: Filter, b: Filter): boolean {
+    if (a.kind !== b.kind) return false;
+    if (a.kind === "folder" && b.kind === "folder") return a.path === b.path;
+    if (a.kind === "tag" && b.kind === "tag") return a.name === b.name;
+    return true;
+  }
+
+  function select(f: Filter) {
+    ui.filter = f;
+  }
+
+  /** Folders whose ancestors are all expanded. */
+  const visibleFolders = $derived(
+    view.folders.filter((f) => {
+      const parts = f.path.split("/");
+      for (let i = 1; i < parts.length; i++) {
+        if (ui.collapsed[parts.slice(0, i).join("/")]) return false;
+      }
+      return true;
+    }),
+  );
+
+  function folderMenu(e: MouseEvent, f: FolderInfo) {
+    contextMenu.show(e, [
+      { label: "New subfolder…", icon: "folder-plus", action: () => A.newFolder(f.path) },
+      { label: "Rename…", icon: "edit", action: () => A.renameFolder(f.path) },
+      { separator: true },
+      { label: "Delete folder…", icon: "trash", danger: true, action: () => A.deleteFolder(f.path) },
+    ]);
+  }
+
+  function tagMenu(e: MouseEvent, tag: string) {
+    contextMenu.show(e, [
+      { label: "Rename tag…", icon: "edit", action: () => A.renameTag(tag) },
+      { label: "Remove tag from all entries…", icon: "trash", danger: true, action: () => A.deleteTag(tag) },
+    ]);
+  }
+
+  function dragOver(e: DragEvent, key: string) {
+    if (!e.dataTransfer?.types.includes("application/x-pwman-entry")) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "move";
+    dropTarget = key;
+  }
+
+  function drop(e: DragEvent, folder: string) {
+    const id = e.dataTransfer?.getData("application/x-pwman-entry");
+    dropTarget = null;
+    if (!id) return;
+    e.preventDefault();
+    const entry = ui.view?.entries.find((x) => x.id === id);
+    if (entry && entry.folder !== folder) void A.moveTo([id], folder);
+  }
+
+  const categories = $derived([
+    { f: { kind: "all" } as Filter, label: "All items", icon: "list", count: view.counts.all },
+    { f: { kind: "favorites" } as Filter, label: "Favorites", icon: "star", count: view.counts.favorites },
+    { f: { kind: "totp" } as Filter, label: "2FA codes", icon: "shield", count: view.counts.totp },
+  ]);
+
+  const security = $derived([
+    { f: { kind: "weak" } as Filter, label: "Weak passwords", icon: "alert", count: view.counts.weak },
+    { f: { kind: "reused" } as Filter, label: "Reused passwords", icon: "repeat", count: view.counts.reused },
+    { f: { kind: "old" } as Filter, label: "Old passwords", icon: "clock", count: view.counts.old },
+  ]);
+</script>
+
+<aside class="sidebar">
+  <div class="brand">
+    <Logo size={28} />
+    <div class="brand-text">
+      <strong title={view.path}>{view.name}</strong>
+      <span>{view.counts.all === 1 ? "1 entry" : `${view.counts.all} entries`}</span>
+    </div>
+  </div>
+
+  <nav class="scroll">
+    {#each categories as c (c.label)}
+      <button class="item" class:active={same(ui.filter, c.f)} onclick={() => select(c.f)}>
+        <Icon name={c.icon} size={17} /><span class="label">{c.label}</span><span class="count">{c.count}</span>
+      </button>
+    {/each}
+
+    <h4>Security</h4>
+    {#each security as c (c.label)}
+      <button class="item" class:active={same(ui.filter, c.f)} class:zero={c.count === 0} onclick={() => select(c.f)}>
+        <Icon name={c.icon} size={17} /><span class="label">{c.label}</span>
+        <span class="count" class:issue={c.count > 0}>{c.count}</span>
+      </button>
+    {/each}
+
+    <h4>
+      Folders
+      <button class="icon-btn mini" title="New folder" onclick={() => A.newFolder("")}><Icon name="plus" size={15} /></button>
+    </h4>
+    {#if view.folders.length === 0}
+      <p class="empty">Organize entries into folders. Right-click a folder to rename it.</p>
+    {:else}
+      {#each visibleFolders as f (f.path)}
+        <div
+          class="item folder"
+          class:active={ui.filter.kind === "folder" && ui.filter.path === f.path}
+          class:drop={dropTarget === f.path}
+          style="padding-left: {8 + f.depth * 16}px"
+          role="treeitem"
+          aria-selected={ui.filter.kind === "folder" && ui.filter.path === f.path}
+          aria-expanded={f.has_children ? !ui.collapsed[f.path] : undefined}
+          tabindex="0"
+          onclick={() => select({ kind: "folder", path: f.path })}
+          onkeydown={(e) => e.key === "Enter" && select({ kind: "folder", path: f.path })}
+          oncontextmenu={(e) => folderMenu(e, f)}
+          ondragover={(e) => dragOver(e, f.path)}
+          ondragleave={() => dropTarget === f.path && (dropTarget = null)}
+          ondrop={(e) => drop(e, f.path)}
+        >
+          {#if f.has_children}
+            <button
+              class="twisty"
+              tabindex="-1"
+              aria-label={ui.collapsed[f.path] ? "Expand" : "Collapse"}
+              onclick={(e) => {
+                e.stopPropagation();
+                ui.collapsed[f.path] = !ui.collapsed[f.path];
+              }}
+            >
+              <Icon name={ui.collapsed[f.path] ? "chevron-right" : "chevron-down"} size={14} />
+            </button>
+          {:else}
+            <span class="twisty"></span>
+          {/if}
+          <Icon name="folder" size={17} /><span class="label" title={f.path}>{f.name}</span><span class="count">{f.count}</span>
+        </div>
+      {/each}
+      <button
+        class="item"
+        class:active={ui.filter.kind === "nofolder"}
+        class:drop={dropTarget === ""}
+        onclick={() => select({ kind: "nofolder" })}
+        ondragover={(e) => dragOver(e, "")}
+        ondragleave={() => dropTarget === "" && (dropTarget = null)}
+        ondrop={(e) => drop(e, "")}
+      >
+        <Icon name="inbox" size={17} /><span class="label">No folder</span><span class="count">{view.counts.no_folder}</span>
+      </button>
+    {/if}
+
+    {#if view.tags.length}
+      <h4>Tags</h4>
+      {#each view.tags as t (t.name)}
+        <button
+          class="item"
+          class:active={ui.filter.kind === "tag" && ui.filter.name === t.name}
+          onclick={() => select({ kind: "tag", name: t.name })}
+          oncontextmenu={(e) => tagMenu(e, t.name)}
+        >
+          <Icon name="tag" size={17} /><span class="label">{t.name}</span><span class="count">{t.count}</span>
+        </button>
+      {/each}
+    {/if}
+  </nav>
+
+  <button class="score" onclick={A.securityReport} title="Open the security report">
+    <ScoreRing score={view.overall} size={40} stroke={4} />
+    <span class="score-text">
+      <strong>Security score</strong>
+      <span>{view.counts.weak + view.counts.reused + view.counts.old === 0 ? "No issues found" : "See what to improve"}</span>
+    </span>
+    <Icon name="chevron-right" size={16} />
+  </button>
+</aside>
+
+<style>
+  .sidebar {
+    display: flex;
+    flex-direction: column;
+    width: 236px;
+    flex: none;
+    border-right: 1px solid var(--border);
+    background: var(--surface-alt);
+    background: color-mix(in srgb, var(--surface-alt) 60%, var(--bg));
+  }
+
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 14px 14px 10px;
+  }
+
+  .brand-text {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    line-height: 1.25;
+  }
+
+  .brand-text strong {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .brand-text span {
+    color: var(--muted);
+    font-size: 12px;
+  }
+
+  .scroll {
+    flex: 1;
+    overflow-y: auto;
+    padding: 4px 8px 12px;
+  }
+
+  h4 {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    height: 28px;
+    margin: 14px 0 2px;
+    padding: 0 8px 0 10px;
+    color: var(--faint);
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.07em;
+    text-transform: uppercase;
+  }
+
+  .mini {
+    width: 24px;
+    height: 24px;
+  }
+
+  .item {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    width: 100%;
+    height: 32px;
+    padding: 0 10px;
+    border: none;
+    border-radius: 7px;
+    background: none;
+    color: var(--text);
+    font-size: 13.5px;
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .item :global(svg) {
+    color: var(--muted);
+  }
+
+  .item:hover {
+    background: var(--hover);
+  }
+
+  .item.active {
+    background: var(--selection);
+    font-weight: 600;
+  }
+
+  .item.active > :global(svg) {
+    color: var(--accent);
+  }
+
+  .item.drop {
+    outline: 2px dashed var(--accent);
+    outline-offset: -2px;
+    background: var(--accent-soft);
+  }
+
+  .item.zero {
+    color: var(--muted);
+  }
+
+  .folder {
+    gap: 6px;
+  }
+
+  .twisty {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 16px;
+    height: 16px;
+    flex: none;
+    padding: 0;
+    border: none;
+    border-radius: 4px;
+    background: none;
+    cursor: pointer;
+  }
+
+  .twisty:hover {
+    background: var(--border);
+  }
+
+  .label {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .count {
+    color: var(--faint);
+    font-size: 12px;
+    font-weight: 500;
+  }
+
+  .count.issue {
+    padding: 0 6px;
+    border-radius: 9px;
+    background: var(--danger-soft);
+    color: var(--danger);
+    font-weight: 600;
+  }
+
+  .empty {
+    padding: 2px 10px;
+    color: var(--faint);
+    font-size: 12.5px;
+  }
+
+  .score {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin: 8px;
+    padding: 10px 10px 10px 12px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    background: var(--surface);
+    color: var(--faint);
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .score:hover {
+    border-color: var(--border-strong);
+  }
+
+  .score :global(.ring span) {
+    color: var(--text);
+  }
+
+  .score-text {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    line-height: 1.3;
+  }
+
+  .score-text strong {
+    color: var(--text);
+    font-size: 13px;
+  }
+
+  .score-text span {
+    color: var(--muted);
+    font-size: 12px;
+  }
+</style>
