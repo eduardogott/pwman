@@ -9,7 +9,9 @@ The overall score (0-100) combines four sub-scores:
 * **Variety** - lower case, upper case, digits and symbols, plus how many
   characters are unique.
 * **Age** - days since the password was last changed, relative to your
-  configured maximum age.
+  configured maximum age. Age is a mild penalty: nothing until the password
+  reaches the maximum age, then the score slowly drops, by at most 25 % (at
+  three times the maximum age). A strong password stays at least "Good".
 
 A password reused across several entries is capped at "Weak", because one
 breached site exposes all of them.
@@ -27,6 +29,7 @@ from .models import age_in_days
 LABELS = [(80, "Strong"), (60, "Good"), (40, "Fair"), (20, "Weak"), (0, "Very weak")]
 _ZXCVBN_MAX = 72  # zxcvbn refuses longer input (and gets slow)
 _cache: dict[tuple[str, tuple[str, ...]], dict] = {}
+AGE_MAX_PENALTY = 0.25  # the oldest passwords lose at most this fraction of their score
 
 
 @dataclass
@@ -103,11 +106,18 @@ def strength_score(guesses_log10: float) -> int:
 
 
 def age_score(days: int | None, max_age_days: int) -> int | None:
+    """100 until the maximum age, then falls linearly to 0 at three times the maximum age."""
     if days is None or max_age_days <= 0:
         return None
-    half = max_age_days / 2
-    points = [(0, 100), (half, 100), (max_age_days, 50), (max_age_days * 2, 0)]
+    points = [(0, 100), (max_age_days, 100), (max_age_days * 3, 0)]
     return round(_interp(days, points))
+
+
+def age_factor(s_age: int | None) -> float:
+    """Multiplier applied to the quality score: 1.0 (fresh) down to 0.75 (very old)."""
+    if s_age is None:
+        return 1.0
+    return 1.0 - AGE_MAX_PENALTY * (1 - s_age / 100)
 
 
 def evaluate(
@@ -132,8 +142,7 @@ def evaluate(
 
     quality = 0.5 * s_strength + 0.3 * s_length + 0.2 * s_variety
     quality = min(quality, s_strength + 10)  # a guessable password can't be rescued by length
-    age_factor = 1.0 if s_age is None else 0.5 + 0.5 * (s_age / 100)
-    score = quality * age_factor
+    score = quality * age_factor(s_age)
     if reused_count:
         score = min(score, 35)
     score = int(round(max(0, min(100, score))))
@@ -153,11 +162,8 @@ def evaluate(
         feedback.append("Add " + ", ".join(
             {"lower": "lower-case letters", "upper": "upper-case letters",
              "digits": "numbers", "symbols": "symbols"}[m] for m in missing) + ".")
-    if s_age is not None and days is not None and days > max_age_days / 2:
-        if days >= max_age_days:
-            feedback.append(f"Password is {days} days old - time to change it.")
-        else:
-            feedback.append(f"Password is {days} days old - consider changing it soon.")
+    if s_age is not None and days is not None and days >= max_age_days:
+        feedback.append(f"Password is {days} days old - consider changing it.")
     for suggestion in zx.get("suggestions") or []:
         if s_strength < 80 and suggestion not in feedback:
             feedback.append(suggestion)

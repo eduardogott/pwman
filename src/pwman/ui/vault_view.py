@@ -3,17 +3,18 @@
 from __future__ import annotations
 
 from PySide6.QtCore import (
-    QAbstractListModel, QModelIndex, QRectF, QSize, Qt, QTimer, Signal,
+    QAbstractListModel, QMimeData, QModelIndex, QPoint, QRectF, QSize, Qt, QTimer, Signal,
 )
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QKeySequence, QPainter, QShortcut
 from PySide6.QtWidgets import (
-    QFrame, QHBoxLayout, QLineEdit, QListView, QListWidget, QListWidgetItem, QScrollArea,
-    QSplitter, QStackedWidget, QStyle, QStyledItemDelegate, QVBoxLayout, QWidget,
+    QAbstractItemView, QApplication, QFrame, QHBoxLayout, QLineEdit, QListView, QMenu, QPushButton,
+    QScrollArea, QSplitter, QStackedWidget, QStyle, QStyledItemDelegate, QTreeWidget,
+    QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
 from ..core import analysis, totp
 from ..core.csv_io import _title_from_url
-from ..core.models import Entry, age_in_days
+from ..core.models import FOLDER_SEP, Entry, age_in_days, folder_ancestors, in_folder
 from ..core.strength import StrengthReport
 from . import icons, theme
 from .dialogs import fmt_date
@@ -24,16 +25,27 @@ from .widgets import (
 
 ENTRY_ROLE = Qt.UserRole
 REPORT_ROLE = Qt.UserRole + 1
+KEY_ROLE = Qt.UserRole + 2  # sidebar: (kind, value), e.g. ("filter", "all"), ("folder", "Work")
+ENTRY_MIME = "application/x-pwman-entry-ids"  # drag & drop carries entry ids only, never secrets
 
 FILTERS = [
     ("all", "All items", "list"),
     ("favorites", "Favorites", "star"),
     ("totp", "With 2FA", "shield"),
-    (None, "Password health", None),
+]
+HEALTH_FILTERS = [
     ("weak", "Weak", "alert"),
     ("reused", "Reused", "repeat"),
     ("old", "Old", "clock"),
 ]
+ALL_ITEMS = ("filter", "all")
+NEW_FOLDER = ("action", "new-folder")
+
+
+def item_key(item: QTreeWidgetItem | None) -> tuple | None:
+    """The sidebar key of an item (Qt hands tuples back as lists, so convert)."""
+    key = item.data(0, KEY_ROLE) if item is not None else None
+    return tuple(key) if key else None
 
 
 # --------------------------------------------------------------------------- list model / delegate
@@ -68,6 +80,23 @@ class EntryListModel(QAbstractListModel):
 
     def row_of(self, entry_id: str) -> int:
         return next((i for i, e in enumerate(self.items) if e.id == entry_id), -1)
+
+    # drag an entry onto a folder in the sidebar
+    def flags(self, index):
+        base = super().flags(index)
+        return base | Qt.ItemIsDragEnabled if index.isValid() else base
+
+    def mimeTypes(self):  # noqa: N802
+        return [ENTRY_MIME]
+
+    def mimeData(self, indexes):  # noqa: N802
+        ids = [self.items[i.row()].id for i in indexes if i.isValid() and i.row() < len(self.items)]
+        data = QMimeData()
+        data.setData(ENTRY_MIME, "\n".join(ids).encode())
+        return data
+
+    def supportedDragActions(self):  # noqa: N802
+        return Qt.CopyAction
 
 
 class EntryDelegate(QStyledItemDelegate):
@@ -139,6 +168,89 @@ class EntryDelegate(QStyledItemDelegate):
         p.restore()
 
 
+# --------------------------------------------------------------------------- sidebar
+
+
+class Sidebar(QTreeWidget):
+    """Filters, password health, folder tree and tags. Entries can be dropped on folders."""
+
+    entries_dropped = Signal(list, str)  # entry ids, folder ("" = no folder)
+    action_triggered = Signal(str)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("Sidebar")
+        self.setHeaderHidden(True)
+        self.setIndentation(14)
+        self.setIconSize(QSize(18, 18))
+        self.setAcceptDrops(True)
+        self.setDropIndicatorShown(True)
+        self.setDragDropMode(QAbstractItemView.DropOnly)
+        self.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.setTextElideMode(Qt.ElideRight)
+        self.itemClicked.connect(self._clicked)
+
+    def _clicked(self, item: QTreeWidgetItem, _col: int = 0) -> None:
+        key = item_key(item)
+        if key and key[0] == "action":
+            self.action_triggered.emit(key[1])
+
+    def keyPressEvent(self, event):  # noqa: N802
+        if event.key() in (Qt.Key_Return, Qt.Key_Enter, Qt.Key_Space) and self.currentItem():
+            self._clicked(self.currentItem())
+        super().keyPressEvent(event)
+
+    @staticmethod
+    def _drop_folder(item: QTreeWidgetItem | None) -> str | None:
+        key = item_key(item)
+        if key and key[0] == "folder":
+            return key[1]
+        if key and key[0] == "nofolder":
+            return ""
+        return None
+
+    def _accepts(self, event) -> bool:
+        return event.mimeData().hasFormat(ENTRY_MIME)
+
+    def dragEnterEvent(self, event):  # noqa: N802
+        if self._accepts(event):
+            event.setDropAction(Qt.CopyAction)
+            event.accept()
+        else:
+            event.ignore()
+
+    def dragMoveEvent(self, event):  # noqa: N802
+        item = self.itemAt(event.position().toPoint())
+        if self._accepts(event) and self._drop_folder(item) is not None:
+            event.setDropAction(Qt.CopyAction)
+            event.accept()
+        else:
+            event.ignore()
+
+    def dropEvent(self, event):  # noqa: N802
+        folder = self._drop_folder(self.itemAt(event.position().toPoint()))
+        if not self._accepts(event) or folder is None:
+            event.ignore()
+            return
+        ids = [i for i in bytes(event.mimeData().data(ENTRY_MIME)).decode().split("\n") if i]
+        event.setDropAction(Qt.CopyAction)
+        event.accept()
+        if ids:
+            self.entries_dropped.emit(ids, folder)
+
+
+class Chip(QPushButton):
+    """Small clickable label for an entry's folder or tag."""
+
+    def __init__(self, text: str, icon_name: str, parent=None):
+        super().__init__(text, parent)
+        self.setProperty("chip", True)
+        self.setIcon(icons.icon(icon_name))
+        self.setIconSize(QSize(13, 13))
+        self.setCursor(Qt.PointingHandCursor)
+
+
 # --------------------------------------------------------------------------- detail pane
 
 
@@ -170,11 +282,16 @@ class EntryDetail(QWidget):
     favorite_toggled = Signal(bool)
     open_url_requested = Signal(str)
     history_requested = Signal()
+    large_type_requested = Signal(str, str)  # value, title
+    folder_clicked = Signal(str)
+    tag_clicked = Signal(str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.entry: Entry | None = None
         self._revealed = False
+        self._revealed_fields: set[int] = set()
+        self._field_rows: list[QWidget] = []
         root = QVBoxLayout(self)
         root.setContentsMargins(20, 16, 20, 16)
         root.setSpacing(12)
@@ -202,6 +319,13 @@ class EntryDetail(QWidget):
         head.addWidget(delete)
         root.addLayout(head)
 
+        # folder + tag chips
+        self.chips_box = QWidget()
+        self.chips = QHBoxLayout(self.chips_box)
+        self.chips.setContentsMargins(0, 0, 0, 0)
+        self.chips.setSpacing(6)
+        root.addWidget(self.chips_box)
+
         # credentials card
         card = Card(spacing=6)
         self.username_row = FieldRow("Username")
@@ -212,6 +336,10 @@ class EntryDetail(QWidget):
         self.reveal_btn = tool_button("eye", "Show password")
         self.reveal_btn.clicked.connect(self._toggle_reveal)
         self.password_row.add_button(self.reveal_btn)
+        big = tool_button("type", "Show in large type (Ctrl+Shift+P)")
+        big.clicked.connect(lambda: self.entry and self.large_type_requested.emit(
+            self.entry.password, f"{self.entry.title} - password"))
+        self.password_row.add_button(big)
         self.password_row.add_button(self._copy_btn(lambda: (self.entry.password, "Password")))
         self.totp_row = FieldRow("2FA code")
         self.totp_row.value.setFont(theme.monospace_font(16))
@@ -224,13 +352,7 @@ class EntryDetail(QWidget):
         self.url_row.add_button(open_btn)
         self.url_row.add_button(self._copy_btn(lambda: (self.entry.url, "Website address"), secret=False))
         self._rows = [self.username_row, self.password_row, self.totp_row, self.url_row]
-        self._dividers = []
-        for i, row in enumerate(self._rows):
-            if i:
-                d = divider()
-                self._dividers.append(d)
-                card.body.addWidget(d)
-            card.body.addWidget(row)
+        self.card = card
         root.addWidget(card)
 
         # health card
@@ -313,9 +435,10 @@ class EntryDetail(QWidget):
         self.totp_row.setVisible(entry.totp is not None)
         self.url_row.value.setText(entry.url)
         self.url_row.setVisible(bool(entry.url))
-        for i, d in enumerate(self._dividers):
-            above = any(not r.isHidden() for r in self._rows[: i + 1])
-            d.setVisible(above and not self._rows[i + 1].isHidden())
+        if not same:
+            self._revealed_fields.clear()
+        self._build_fields(entry)
+        self._build_chips(entry)
 
         if entry.totp:
             self._tick()
@@ -342,12 +465,76 @@ class EntryDetail(QWidget):
         self.dates.setText(f"Created {fmt_date(entry.created_at)}  ·  Modified "
                            f"{fmt_date(entry.updated_at)}  ·  Password changed {changed_txt}")
 
+    def _build_fields(self, entry: Entry) -> None:
+        """(Re)create the custom field rows and the dividers between all visible rows."""
+        body = self.card.body
+        while body.count():
+            body.takeAt(0)
+        for w in self._field_rows:
+            w.setParent(None)
+            w.deleteLater()
+        self._field_rows = []
+        for i, cf in enumerate(entry.fields):
+            row = FieldRow(cf.name or "Field")
+            if cf.hidden:
+                shown = i in self._revealed_fields
+                row.value.setFont(theme.monospace_font(11))
+                row.value.setText(cf.value if shown else "•" * min(16, max(6, len(cf.value))))
+                eye = tool_button("eye-off" if shown else "eye", "Hide" if shown else "Show")
+                eye.clicked.connect(lambda _=False, i=i: self._toggle_field(i))
+                row.add_button(eye)
+                big = tool_button("type", "Show in large type")
+                big.clicked.connect(lambda _=False, cf=cf: self.large_type_requested.emit(
+                    cf.value, f"{self.entry.title} - {cf.name}"))
+                row.add_button(big)
+            else:
+                row.value.setText(cf.value)
+            row.add_button(self._copy_btn(lambda cf=cf: (cf.value, cf.name or "Field")))
+            self._field_rows.append(row)
+        visible = [r for r in self._rows if not r.isHidden()] + self._field_rows
+        for i, row in enumerate(visible):
+            if i:
+                d = divider()
+                self._field_rows.append(d)  # deleted on the next rebuild
+                body.addWidget(d)
+            body.addWidget(row)
+        self.card.setVisible(bool(visible))
+
+    def _toggle_field(self, index: int) -> None:
+        self._revealed_fields ^= {index}
+        if self.entry:
+            self._build_fields(self.entry)
+
+    def _build_chips(self, entry: Entry) -> None:
+        while self.chips.count():
+            w = self.chips.takeAt(0).widget()
+            if w is not None:
+                w.setParent(None)
+                w.deleteLater()
+        if entry.folder:
+            chip = Chip(entry.folder.replace(FOLDER_SEP, " › "), "folder")
+            chip.setToolTip("Show this folder")
+            chip.clicked.connect(lambda: self.folder_clicked.emit(entry.folder))
+            self.chips.addWidget(chip)
+        for tag in entry.tags:
+            chip = Chip(tag, "tag")
+            chip.setToolTip("Show entries with this tag")
+            chip.clicked.connect(lambda _=False, t=tag: self.tag_clicked.emit(t))
+            self.chips.addWidget(chip)
+        self.chips.addStretch(1)
+        self.chips_box.setVisible(bool(entry.folder or entry.tags))
+
     def clear(self) -> None:
         self._timer.stop()
         self.entry = None
         self._revealed = False
+        self._revealed_fields.clear()
         for row in self._rows:
             row.value.clear()
+        for w in self._field_rows:
+            w.setParent(None)
+            w.deleteLater()
+        self._field_rows = []
         self.notes.clear()
 
     def _tick(self) -> None:
@@ -378,13 +565,23 @@ class VaultView(QWidget):
     security_requested = Signal()
     settings_requested = Signal()
     lock_requested = Signal()
+    large_type_requested = Signal(str, str)  # value, title
+    move_requested = Signal(list, str)  # entry ids, folder ("" = no folder)
+    new_folder_requested = Signal(str, list)  # parent folder, entry ids to move into it
+    rename_folder_requested = Signal(str)
+    delete_folder_requested = Signal(str)
+    rename_tag_requested = Signal(str)
+    delete_tag_requested = Signal(str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.entries: list[Entry] = []
+        self.folders: list[str] = []
         self.reports: dict[str, StrengthReport] = {}
         self.report: analysis.SecurityReport | None = None
         self.max_age_days = 365
+        self._collapsed: set[str] = set()  # folders the user collapsed in the sidebar
+        self._active_key: tuple = ALL_ITEMS  # sidebar filter in effect
 
         root = QVBoxLayout(self)
         root.setContentsMargins(14, 12, 14, 8)
@@ -394,7 +591,8 @@ class VaultView(QWidget):
         bar = QHBoxLayout()
         bar.setSpacing(8)
         self.search = QLineEdit()
-        self.search.setPlaceholderText("Search name, username, website or notes   (Ctrl+F)")
+        self.search.setPlaceholderText("Search names, usernames, websites, notes, folders, tags   "
+                                       "(Ctrl+F)")
         self.search.addAction(icons.icon("search"), QLineEdit.LeadingPosition)
         self.search.setClearButtonEnabled(True)
         self.search.setMinimumHeight(34)
@@ -419,30 +617,18 @@ class VaultView(QWidget):
         splitter.setChildrenCollapsible(False)
 
         # sidebar
-        self.sidebar = QListWidget()
-        self.sidebar.setObjectName("Sidebar")
-        self.sidebar.setIconSize(QSize(18, 18))
-        self.sidebar.setMinimumWidth(170)
-        self.sidebar.setMaximumWidth(240)
-        self._filter_items: dict[str, QListWidgetItem] = {}
-        self._section_items: list[QListWidgetItem] = []
-        for key, text, icon_name in FILTERS:
-            item = QListWidgetItem(text)
-            if key is None:
-                item.setFlags(Qt.NoItemFlags)
-                f = item.font()
-                f.setPointSizeF(8.5)
-                f.setBold(True)
-                item.setFont(f)
-                item.setSizeHint(QSize(100, 34))
-                self._section_items.append(item)
-            else:
-                item.setIcon(icons.icon(icon_name))
-                item.setData(Qt.UserRole, key)
-                self._filter_items[key] = item
-            self.sidebar.addItem(item)
-        self.sidebar.setCurrentRow(0)
-        self.sidebar.currentItemChanged.connect(lambda *_: self.refresh())
+        self.sidebar = Sidebar()
+        self.sidebar.setMinimumWidth(180)
+        self.sidebar.setMaximumWidth(280)
+        self._sidebar_items: dict[tuple, QTreeWidgetItem] = {}
+        self._rebuild_sidebar()
+        self.sidebar.currentItemChanged.connect(self._sidebar_changed)
+        self.sidebar.itemExpanded.connect(lambda it: self._collapsed.discard(self._folder_of(it)))
+        self.sidebar.itemCollapsed.connect(lambda it: self._collapsed.add(self._folder_of(it)))
+        self.sidebar.entries_dropped.connect(self.move_requested.emit)
+        self.sidebar.action_triggered.connect(
+            lambda a: a == "new-folder" and self.new_folder_requested.emit("", []))
+        self.sidebar.customContextMenuRequested.connect(self._sidebar_menu)
         splitter.addWidget(self.sidebar)
 
         # entry list
@@ -456,6 +642,10 @@ class VaultView(QWidget):
         self.list.setMouseTracking(True)
         self.list.setUniformItemSizes(True)
         self.list.setMinimumWidth(260)
+        self.list.setDragEnabled(True)
+        self.list.setDragDropMode(QAbstractItemView.DragOnly)
+        self.list.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.list.customContextMenuRequested.connect(self._entry_menu)
         self.list.selectionModel().currentChanged.connect(lambda *_: self._show_current())
         self.list.doubleClicked.connect(lambda _: self._emit_current(self.edit_requested))
         lb.addWidget(self.list)
@@ -490,6 +680,9 @@ class VaultView(QWidget):
         self.detail.history_requested.connect(lambda: self._emit_current(self.history_requested))
         self.detail.favorite_toggled.connect(
             lambda on: self.detail.entry and self.favorite_changed.emit(self.detail.entry.id, on))
+        self.detail.large_type_requested.connect(self.large_type_requested.emit)
+        self.detail.folder_clicked.connect(lambda f: self.select_key(("folder", f)))
+        self.detail.tag_clicked.connect(lambda t: self.select_key(("tag", t.casefold())))
 
         copy_pw = QShortcut(QKeySequence.Copy, self.list)
         copy_pw.setContext(Qt.WidgetShortcut)
@@ -532,53 +725,234 @@ class VaultView(QWidget):
         return w
 
     # ------------------------------------------------------------------ data
-    def set_entries(self, entries: list[Entry], max_age_days: int, select: str | None = None) -> None:
+    def set_entries(self, entries: list[Entry], max_age_days: int, select: str | None = None,
+                    folders: list[str] | None = None) -> None:
         self.entries = entries
+        if folders is None:
+            folders = sorted({a for e in entries for a in folder_ancestors(e.folder)},
+                             key=lambda f: f.casefold().split(FOLDER_SEP))
+        self.folders = folders
         self.max_age_days = max_age_days
         self.report = analysis.build_report(entries, max_age_days)
         self.reports = self.report.reports
-        self._update_counts()
+        self._rebuild_sidebar()
         self.refresh(select)
 
-    def _update_counts(self) -> None:
-        for item in self._section_items:
-            item.setForeground(QColor(theme.colors()["muted"]))
-        r = self.report
-        counts = {
-            "all": len(self.entries),
-            "favorites": sum(e.favorite for e in self.entries),
-            "totp": sum(e.totp is not None for e in self.entries),
-            "weak": len(r.weak), "reused": len(r.reused), "old": len(r.old),
-        }
-        for key, text, _ in FILTERS:
-            if key:
-                n = counts[key]
-                self._filter_items[key].setText(f"{text}  ({n})" if n or key == "all" else text)
-                if key in ("weak", "reused", "old"):
-                    self._filter_items[key].setForeground(
-                        QColor(theme.STRENGTH_COLORS["Very weak"] if n else theme.colors()["text"]))
+    # ------------------------------------------------------------------ sidebar
+    @staticmethod
+    def _folder_of(item: QTreeWidgetItem) -> str:
+        key = item_key(item)
+        return key[1] if key and key[0] == "folder" else ""
 
-    def current_filter(self) -> str:
-        item = self.sidebar.currentItem()
-        return item.data(Qt.UserRole) if item else "all"
+    def _section(self, text: str) -> QTreeWidgetItem:
+        item = QTreeWidgetItem([text.upper()])
+        item.setFlags(Qt.NoItemFlags)
+        f = item.font(0)
+        f.setPointSizeF(8)
+        f.setBold(True)
+        item.setFont(0, f)
+        item.setForeground(0, QColor(theme.colors()["muted"]))
+        item.setSizeHint(0, QSize(100, 32))
+        self.sidebar.addTopLevelItem(item)
+        return item
+
+    def _item(self, key: tuple, text: str, icon_name: str, count: int | None = None,
+              parent: QTreeWidgetItem | None = None) -> QTreeWidgetItem:
+        item = QTreeWidgetItem([f"{text}  ({count})" if count else text])
+        item.setIcon(0, icons.icon(icon_name))
+        item.setData(0, KEY_ROLE, key)
+        item.setToolTip(0, text)
+        if parent is None:
+            self.sidebar.addTopLevelItem(item)
+        else:
+            parent.addChild(item)
+        self._sidebar_items[key] = item
+        return item
+
+    def _rebuild_sidebar(self) -> None:
+        """Rebuild filters, folders and tags with their counts, keeping the selection."""
+        current = self.current_key()
+        sb = self.sidebar
+        sb.blockSignals(True)
+        sb.clear()
+        self._sidebar_items = {}
+        entries, r = self.entries, self.report
+        counts = {
+            "all": len(entries),
+            "favorites": sum(e.favorite for e in entries),
+            "totp": sum(e.totp is not None for e in entries),
+            "weak": len(r.weak) if r else 0,
+            "reused": len(r.reused) if r else 0,
+            "old": len(r.old) if r else 0,
+        }
+        for key, text, icon_name in FILTERS:
+            self._item(("filter", key), text, icon_name, counts[key])
+        self._sidebar_items[ALL_ITEMS].setText(0, f"All items  ({counts['all']})")
+
+        self._section("Password health")
+        for key, text, icon_name in HEALTH_FILTERS:
+            item = self._item(("filter", key), text, icon_name, counts[key])
+            if counts[key]:
+                item.setForeground(0, QColor(theme.STRENGTH_COLORS["Very weak"]))
+
+        self._section("Folders")
+        folder_counts: dict[str, int] = {}
+        for e in entries:
+            parts = e.folder.split(FOLDER_SEP) if e.folder else []
+            for i in range(len(parts)):
+                path = FOLDER_SEP.join(parts[: i + 1])
+                folder_counts[path] = folder_counts.get(path, 0) + 1
+        for path in self.folders:
+            parent_path, _, name = path.rpartition(FOLDER_SEP)
+            parent = self._sidebar_items.get(("folder", parent_path)) if parent_path else None
+            self._item(("folder", path), name, "folder", folder_counts.get(path, 0), parent)
+        if self.folders:
+            unfiled = sum(1 for e in entries if not e.folder)
+            self._item(("nofolder", ""), "No folder", "inbox", unfiled)
+        new = QTreeWidgetItem(["New folder..."])
+        new.setIcon(0, icons.icon("folder-plus"))
+        new.setData(0, KEY_ROLE, NEW_FOLDER)
+        new.setFlags(Qt.ItemIsEnabled)
+        new.setForeground(0, QColor(theme.colors()["muted"]))
+        sb.addTopLevelItem(new)
+
+        tags: dict[str, tuple[str, int]] = {}
+        for e in entries:
+            for t in e.tags:
+                name, n = tags.get(t.casefold(), (t, 0))
+                tags[t.casefold()] = (name, n + 1)
+        if tags:
+            self._section("Tags")
+            for key in sorted(tags):
+                name, n = tags[key]
+                self._item(("tag", key), name, "tag", n)
+
+        for path in self.folders:
+            item = self._sidebar_items.get(("folder", path))
+            if item is not None and item.childCount():
+                item.setExpanded(path not in self._collapsed)
+        target = self._sidebar_items.get(current) or self._sidebar_items[ALL_ITEMS]
+        parent = target.parent()
+        while parent is not None:  # make sure the selection is visible
+            parent.setExpanded(True)
+            parent = parent.parent()
+        sb.setCurrentItem(target)
+        self._active_key = item_key(target)
+        sb.blockSignals(False)
+
+    def _sidebar_changed(self, current: QTreeWidgetItem | None, previous: QTreeWidgetItem | None) -> None:
+        key = item_key(current)
+        if not key:
+            return
+        if key[0] == "action":
+            # "New folder..." is a button, not a filter: keep showing the previous list.
+            if QApplication.mouseButtons() != Qt.NoButton and previous is not None:
+                self.sidebar.blockSignals(True)
+                self.sidebar.setCurrentItem(previous)
+                self.sidebar.blockSignals(False)
+            return
+        self._active_key = key
+        self.refresh()
+
+    def current_key(self) -> tuple:
+        return self._active_key
+
+    def current_folder(self) -> str:
+        """The folder selected in the sidebar ("" if none) - the default for new entries."""
+        kind, value = self.current_key()
+        return value if kind == "folder" else ""
+
+    def select_key(self, key: tuple) -> None:
+        item = self._sidebar_items.get(key)
+        if item is not None:
+            parent = item.parent()
+            while parent is not None:
+                parent.setExpanded(True)
+                parent = parent.parent()
+            self.sidebar.setCurrentItem(item)
 
     def _visible_entries(self) -> list[Entry]:
-        f = self.current_filter()
+        kind, value = self.current_key()
         r = self.report
-        if f == "favorites":
+        if kind == "folder":
+            items = [e for e in self.entries if e.folder and in_folder(e.folder, value)]
+        elif kind == "nofolder":
+            items = [e for e in self.entries if not e.folder]
+        elif kind == "tag":
+            items = [e for e in self.entries if any(t.casefold() == value for t in e.tags)]
+        elif value == "favorites":
             items = [e for e in self.entries if e.favorite]
-        elif f == "totp":
+        elif value == "totp":
             items = [e for e in self.entries if e.totp]
-        elif f in ("weak", "reused", "old") and r is not None:
-            ids = {e.id for e in getattr(r, f)}
+        elif value in ("weak", "reused", "old") and r is not None:
+            ids = {e.id for e in getattr(r, value)}
             items = [e for e in self.entries if e.id in ids]
         else:
             items = list(self.entries)
-        q = self.search.text().strip().casefold()
-        if q:
-            items = [e for e in items if any(q in s.casefold() for s in
-                                             (e.title, e.username, e.url, e.notes))]
+        words = self.search.text().casefold().split()
+        if words:
+            items = [e for e in items if all(w in e.search_text() for w in words)]
         return sorted(items, key=lambda e: (e.title.casefold(), e.username.casefold()))
+
+    def _sidebar_menu(self, pos: QPoint) -> None:
+        item = self.sidebar.itemAt(pos)
+        key = item_key(item)
+        menu = QMenu(self)
+        if key and key[0] == "folder":
+            path = key[1]
+            menu.addAction(icons.icon("folder-plus"), "New sub-folder...",
+                           lambda: self.new_folder_requested.emit(path, []))
+            menu.addAction(icons.icon("edit"), "Rename / move folder...",
+                           lambda: self.rename_folder_requested.emit(path))
+            menu.addAction(icons.icon("trash"), "Delete folder...",
+                           lambda: self.delete_folder_requested.emit(path))
+        elif key and key[0] == "tag":
+            name = item.toolTip(0)
+            menu.addAction(icons.icon("edit"), "Rename tag...", lambda: self.rename_tag_requested.emit(name))
+            menu.addAction(icons.icon("trash"), "Remove tag from all entries...",
+                           lambda: self.delete_tag_requested.emit(name))
+        else:
+            menu.addAction(icons.icon("folder-plus"), "New folder...",
+                           lambda: self.new_folder_requested.emit("", []))
+        menu.exec(self.sidebar.viewport().mapToGlobal(pos))
+
+    def _entry_menu(self, pos: QPoint) -> None:
+        idx = self.list.indexAt(pos)
+        if not idx.isValid():
+            return
+        self.list.setCurrentIndex(idx)
+        e: Entry = idx.data(ENTRY_ROLE)
+        menu = QMenu(self)
+        if e.username:
+            menu.addAction(icons.icon("copy"), "Copy username", self.copy_username)
+        if e.password:
+            menu.addAction(icons.icon("copy"), "Copy password", self.copy_password)
+        if e.totp:
+            menu.addAction(icons.icon("copy"), "Copy 2FA code", self.copy_totp)
+        if e.password:
+            menu.addAction(icons.icon("type"), "Show password in large type", self.show_large_type)
+        if e.url:
+            menu.addAction(icons.icon("external"), "Open website", self.open_url)
+        menu.addSeparator()
+        menu.addAction(icons.icon("edit"), "Edit...", lambda: self.edit_requested.emit(e.id))
+        menu.addAction(icons.icon("star-filled" if e.favorite else "star", "#f5b400"),
+                       "Remove from favorites" if e.favorite else "Add to favorites",
+                       lambda: self.favorite_changed.emit(e.id, not e.favorite))
+        move = menu.addMenu(icons.icon("move"), "Move to folder")
+        no_folder = move.addAction(icons.icon("inbox"), "No folder", lambda: self.move_requested.emit([e.id], ""))
+        no_folder.setEnabled(bool(e.folder))
+        if self.folders:
+            move.addSeparator()
+        for path in self.folders:
+            act = move.addAction(icons.icon("folder"), path.replace(FOLDER_SEP, " › "),
+                                 lambda p=path: self.move_requested.emit([e.id], p))
+            act.setEnabled(path != e.folder)
+        move.addSeparator()
+        move.addAction(icons.icon("folder-plus"), "New folder...",
+                       lambda: self.new_folder_requested.emit("", [e.id]))
+        menu.addSeparator()
+        menu.addAction(icons.icon("trash"), "Delete...", lambda: self.delete_requested.emit(e.id))
+        menu.exec(self.list.viewport().mapToGlobal(pos))
 
     def refresh(self, select: str | None = None) -> None:
         current = select or (self.detail.entry.id if self.detail.entry else None)
@@ -618,7 +992,7 @@ class VaultView(QWidget):
 
     def select_entry(self, entry_id: str) -> None:
         self.search.clear()
-        self.sidebar.setCurrentRow(0)
+        self.select_key(ALL_ITEMS)
         self.refresh(entry_id)
 
     def focus_search(self) -> None:
@@ -645,11 +1019,18 @@ class VaultView(QWidget):
         if e and e.url:
             self.open_url_requested.emit(e.url)
 
+    def show_large_type(self) -> None:
+        e = self.selected_entry()
+        if e and e.password:
+            self.large_type_requested.emit(e.password, f"{e.title} - password")
+
     def clear(self) -> None:
         self.detail.clear()
         self.entries = []
         self.reports = {}
         self.report = None
+        self.folders = []
         self.model.set_items([], {})
         self.search.clear()
-        self.sidebar.setCurrentRow(0)
+        self._rebuild_sidebar()
+        self.select_key(ALL_ITEMS)

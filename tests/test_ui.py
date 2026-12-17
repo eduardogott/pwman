@@ -182,3 +182,113 @@ def test_generator_dialog_respects_options(window):
     panel.class_widgets["digits"][1].setValue(40)  # impossible
     assert not panel.error.isHidden() and dlg.value() == ""
     assert window.config.generator["length"] == 32
+
+
+def test_folders_tags_fields_and_large_type(window, monkeypatch):
+    from pwman.core.models import CustomField, Entry
+    from pwman.ui.entry_dialog import EntryDialog
+    from pwman.ui.large_type import LargeTypeDialog, LargeTypeView, layout_rows
+    from pwman.ui.vault_view import ALL_ITEMS, ENTRY_MIME
+
+    create_vault(window)
+    v = window.vault_view
+    vault = window.vault
+
+    # New folder via the main window (the name prompt is patched).
+    monkeypatch.setattr(window, "_ask_text", lambda *a, **k: "Work/Servers")
+    window.new_folder()
+    assert "Work/Servers" in vault.all_folders()
+    assert v.current_key() == ("folder", "Work/Servers")
+
+    # A new entry defaults to the selected folder; tags and custom fields are saved.
+    dlg = EntryDialog(window.config, None, 365, window._reuse_lookup, window,
+                      folders=vault.all_folders(), tags=vault.all_tags(),
+                      default_folder=v.current_folder())
+    dlg.show()
+    assert dlg.folder_combo.currentText() == "Work/Servers"
+    dlg.title_edit.setText("Router")
+    dlg.password_edit.setText("Ap9#kd!2Lq@x7Zm")
+    dlg.tags_edit.setText("network, Home , network")
+    row = dlg.fields_editor.add_row()
+    row.name.setText("Admin PIN")
+    row.value.setText("4321")
+    row.hidden_btn.setChecked(True)
+    dlg.fields_editor.add_row()  # empty rows are dropped
+    entry = dlg.build_entry()
+    dlg.close()
+    assert entry.folder == "Work/Servers" and entry.tags == ["network", "Home"]
+    assert entry.fields == [CustomField("Admin PIN", "4321", True)]
+    vault.add(entry)
+    vault.add(Entry(title="Personal mail", password="x"))
+    window.save()
+    window.reload_view(entry.id)
+
+    # Folder filter includes sub-folders; tag filter; search matches folders/tags/field names.
+    v.select_key(("folder", "Work"))
+    assert [e.title for e in v.model.items] == ["Router"]
+    v.select_key(("nofolder", ""))
+    assert [e.title for e in v.model.items] == ["Personal mail"]
+    v.select_key(("tag", "home"))
+    assert [e.title for e in v.model.items] == ["Router"]
+    v.select_key(ALL_ITEMS)
+    v.search.setText("admin pin")
+    assert [e.title for e in v.model.items] == ["Router"]
+    v.search.setText("4321")  # hidden values are not searchable
+    assert v.model.items == []
+    v.search.clear()
+
+    # Detail pane shows the hidden field masked, with chips for folder and tags.
+    v.refresh(entry.id)
+    labels = [w.value.text() for w in v.detail._field_rows if hasattr(w, "value")]
+    assert labels and "4321" not in labels[0]
+    assert v.detail.chips_box.isVisibleTo(v)
+
+    # Drag & drop payload carries ids only; dropping moves the entry.
+    mime = v.model.mimeData([v.model.index(v.model.row_of(entry.id))])
+    assert bytes(mime.data(ENTRY_MIME)).decode() == entry.id
+    v.move_requested.emit([entry.id], "")
+    assert vault.get(entry.id).folder == ""
+
+    # Rename / delete folders and tags.
+    monkeypatch.setattr(window, "_ask_text", lambda *a, **k: "Job")
+    window.rename_folder("Work")
+    assert vault.all_folders() == ["Job", "Job/Servers"]
+    from PySide6.QtWidgets import QMessageBox
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.Yes)
+    window.delete_folder("Job")
+    assert vault.all_folders() == []
+    window.delete_tag("network")
+    assert vault.get(entry.id).tags == ["Home"]
+
+    # Large type: balanced rows and one cell per character.
+    assert layout_rows(20) == 10 and layout_rows(12) == 12 and layout_rows(13) == 7
+    view = LargeTypeView("Ab1!", 2000)
+    assert view.per_row == 4 and view.rows == 1
+    big = LargeTypeDialog("x" * 40, "Test", window)
+    big.show()
+    assert big.view.width() <= window.screen().availableGeometry().width()
+    big.close()
+    shown = []
+    monkeypatch.setattr(LargeTypeDialog, "exec", lambda self: shown.append(self.view.text))
+    v.select_entry(entry.id)
+    v.show_large_type()
+    assert shown == ["Ap9#kd!2Lq@x7Zm"]
+
+
+def test_sidebar_new_folder_item_is_a_button(window):
+    from PySide6.QtTest import QTest
+    from pwman.ui.vault_view import ALL_ITEMS, NEW_FOLDER
+
+    create_vault(window)
+    v = window.vault_view
+    asked = []
+    v.new_folder_requested.disconnect()
+    v.new_folder_requested.connect(lambda parent, ids: asked.append((parent, ids)))
+    item = v._sidebar_items.get(NEW_FOLDER) or next(
+        v.sidebar.topLevelItem(i) for i in range(v.sidebar.topLevelItemCount())
+        if v.sidebar.topLevelItem(i).text(0).startswith("New folder"))
+    rect = v.sidebar.visualItemRect(item)
+    QTest.mouseClick(v.sidebar.viewport(), Qt.LeftButton, pos=rect.center())
+    QApplication.processEvents()
+    assert asked == [("", [])]
+    assert v.current_key() == ALL_ITEMS

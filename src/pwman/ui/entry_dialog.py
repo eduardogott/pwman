@@ -5,18 +5,21 @@ from __future__ import annotations
 import copy
 from typing import Callable
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QStringListModel, Qt, QTimer, Signal
 from PySide6.QtGui import QGuiApplication, QImage
 from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QDialog, QFileDialog, QFormLayout, QHBoxLayout, QInputDialog,
-    QLineEdit, QPlainTextEdit, QVBoxLayout, QWidget,
+    QApplication, QCheckBox, QComboBox, QCompleter, QDialog, QFileDialog, QFormLayout,
+    QFrame, QHBoxLayout, QInputDialog, QLineEdit, QPlainTextEdit, QScrollArea, QVBoxLayout,
+    QWidget,
 )
 
 from ..config import AppConfig
 from ..core import strength, totp
 from ..core.csv_io import _title_from_url
-from ..core.models import Entry, TotpConfig, now_iso
-from . import theme
+from ..core.models import (
+    CustomField, Entry, TotpConfig, normalize_folder, normalize_tags, now_iso,
+)
+from . import icons, theme
 from .generator_dialog import GeneratorDialog
 from .services import decode_qr_codes, grab_screens
 from .widgets import (
@@ -24,9 +27,106 @@ from .widgets import (
 )
 
 
+class TagCompleter(QCompleter):
+    """Completes the tag being typed after the last comma."""
+
+    def __init__(self, tags: list[str], parent=None):
+        super().__init__(QStringListModel(tags), parent)
+        self.setCaseSensitivity(Qt.CaseInsensitive)
+        self.setFilterMode(Qt.MatchStartsWith)
+
+    def splitPath(self, path):  # noqa: N802
+        return [path.split(",")[-1].strip()]
+
+    def pathFromIndex(self, index):  # noqa: N802
+        done = [t.strip() for t in self.widget().text().split(",")[:-1] if t.strip()]
+        return ", ".join(done + [super().pathFromIndex(index)]) + ", "
+
+
+class FieldEditorRow(QWidget):
+    """One custom field in the entry dialog: name, value, hidden toggle, remove."""
+
+    remove_requested = Signal(object)
+
+    def __init__(self, cf: CustomField | None = None, parent=None):
+        super().__init__(parent)
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(6)
+        self.name = QLineEdit()
+        self.name.setPlaceholderText("Name, e.g. PIN")
+        self.value = PasswordEdit("Value")
+        self.hidden_btn = tool_button("lock", "Hidden: the value is masked, kept out of search and "
+                                              "copied like a password", checkable=True)
+        self.hidden_btn.toggled.connect(self.set_hidden)
+        remove = tool_button("trash", "Remove this field")
+        remove.clicked.connect(lambda: self.remove_requested.emit(self))
+        lay.addWidget(self.name, 2)
+        lay.addWidget(self.value, 3)
+        lay.addWidget(self.hidden_btn)
+        lay.addWidget(remove)
+        if cf is not None:
+            self.name.setText(cf.name)
+            self.value.setText(cf.value)
+        self.hidden_btn.setChecked(bool(cf and cf.hidden))
+        self.set_hidden(bool(cf and cf.hidden))
+
+    def set_hidden(self, hidden: bool) -> None:
+        self.value.set_visible(not hidden)
+        self.value.toggle_action.setVisible(hidden)
+        self.hidden_btn.setIcon(icons.icon("lock", theme.colors()["accent"]) if hidden
+                                else icons.icon("lock"))
+
+    def field(self) -> CustomField | None:
+        name, value = self.name.text().strip(), self.value.text()
+        if not name and not value:
+            return None
+        return CustomField(name or "Field", value, self.hidden_btn.isChecked())
+
+
+class CustomFieldsEditor(QWidget):
+    changed = Signal()
+
+    def __init__(self, fields: list[CustomField], parent=None):
+        super().__init__(parent)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(6)
+        self.rows_box = QVBoxLayout()
+        self.rows_box.setSpacing(6)
+        lay.addLayout(self.rows_box)
+        self.add_btn = button("Add field", link=True, icon_name="plus",
+                              tooltip="Add a PIN, security question, account number...")
+        self.add_btn.clicked.connect(lambda: self.add_row(focus=True))
+        lay.addWidget(self.add_btn, alignment=Qt.AlignLeft)
+        self.rows: list[FieldEditorRow] = []
+        for cf in fields:
+            self.add_row(cf)
+
+    def add_row(self, cf: CustomField | None = None, focus: bool = False) -> FieldEditorRow:
+        row = FieldEditorRow(cf)
+        row.remove_requested.connect(self._remove)
+        self.rows.append(row)
+        self.rows_box.addWidget(row)
+        if focus:
+            row.name.setFocus()
+        self.changed.emit()
+        return row
+
+    def _remove(self, row: FieldEditorRow) -> None:
+        self.rows.remove(row)
+        row.setParent(None)
+        row.deleteLater()
+        self.changed.emit()
+
+    def fields(self) -> list[CustomField]:
+        return [f for f in (r.field() for r in self.rows) if f is not None]
+
+
 class EntryDialog(Dialog):
     def __init__(self, config: AppConfig, entry: Entry | None, max_age_days: int,
-                 reuse_lookup: Callable[[str, str | None], int], parent=None):
+                 reuse_lookup: Callable[[str, str | None], int], parent=None,
+                 folders: list[str] = (), tags: list[str] = (), default_folder: str = ""):
         super().__init__(parent)
         self.config = config
         self.original = entry
@@ -38,9 +138,22 @@ class EntryDialog(Dialog):
         self.setMinimumWidth(560)
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(22, 18, 22, 16)
+        root.setContentsMargins(0, 0, 0, 16)
         root.setSpacing(12)
-        root.addWidget(label("Edit entry" if entry else "New entry", heading=True))
+        # Everything except the buttons scrolls, so the dialog fits on small screens.
+        self._content = QWidget()
+        self._content.setObjectName("DetailContent")
+        content = QVBoxLayout(self._content)
+        content.setContentsMargins(22, 18, 22, 0)
+        content.setSpacing(12)
+        self._scroll = QScrollArea()
+        self._scroll.setObjectName("DetailScroll")
+        self._scroll.setWidgetResizable(True)
+        self._scroll.setFrameShape(QFrame.NoFrame)
+        self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self._scroll.setWidget(self._content)
+        root.addWidget(self._scroll, 1)
+        content.addWidget(label("Edit entry" if entry else "New entry", heading=True))
 
         form = QFormLayout()
         form.setLabelAlignment(Qt.AlignRight | Qt.AlignVCenter)
@@ -112,20 +225,53 @@ class EntryDialog(Dialog):
         totp_box.addWidget(self.totp_msg)
         form.addRow("", totp_box)
 
+        # folder + tags
+        self.folder_combo = QComboBox()
+        self.folder_combo.setEditable(True)
+        self.folder_combo.setInsertPolicy(QComboBox.NoInsert)
+        self.folder_combo.addItem("")
+        for f in folders:
+            self.folder_combo.addItem(icons.icon("folder"), f)
+        self.folder_combo.lineEdit().setPlaceholderText("No folder")
+        self.folder_combo.setToolTip("Pick a folder or type a new one. Use / for sub-folders, "
+                                     "e.g. Work/Servers.")
+        self.folder_combo.setMinimumContentsLength(12)
+        self.folder_combo.setCurrentText(entry.folder if entry else default_folder)
+        self.tags_edit = QLineEdit()
+        self.tags_edit.setPlaceholderText("e.g. work, finance")
+        self.tags_edit.setToolTip("Tags, separated by commas")
+        self.tags_edit.setCompleter(TagCompleter(list(tags), self.tags_edit))
+        org_row = QHBoxLayout()
+        org_row.setSpacing(8)
+        org_row.addWidget(self.folder_combo, 1)
+        org_row.addWidget(label("Tags", muted=True))
+        org_row.addWidget(self.tags_edit, 1)
+        form.addRow("Folder", org_row)
+
         self.notes_edit = QPlainTextEdit()
-        self.notes_edit.setPlaceholderText("Security questions, PINs, recovery codes...")
-        self.notes_edit.setFixedHeight(90)
+        self.notes_edit.setPlaceholderText("Anything else you want to remember")
+        self.notes_edit.setFixedHeight(80)
         form.addRow("Notes", self.notes_edit)
+
+        self.fields_editor = CustomFieldsEditor(entry.fields if entry else [])
+        self.fields_editor.changed.connect(self.refit)
+        fields_label = label("Fields")
+        fields_label.setToolTip("Custom fields: PINs, security questions, account numbers...\n"
+                                "Mark a field hidden (lock icon) to mask it like a password.")
+        form.addRow(fields_label, self.fields_editor)
 
         self.favorite_check = QCheckBox("Favorite")
         form.addRow("", self.favorite_check)
-        root.addLayout(form)
+        content.addLayout(form)
+        content.addStretch(1)
 
         self.error = label("", error=True, wrap=True)
+        self.error.setContentsMargins(22, 0, 22, 0)
         self.error.hide()
         root.addWidget(self.error)
 
         buttons = QHBoxLayout()
+        buttons.setContentsMargins(22, 0, 22, 0)
         buttons.addStretch(1)
         cancel = button("Cancel")
         self.save_btn = button("Save", primary=True)
@@ -143,6 +289,7 @@ class EntryDialog(Dialog):
             self.url_edit.setText(entry.url)
             self.notes_edit.setPlainText(entry.notes)
             self.favorite_check.setChecked(entry.favorite)
+            self.tags_edit.setText(", ".join(entry.tags))
             if entry.totp:
                 self.totp_edit.setText(self._totp_display(entry.totp))
         self._original_totp_text = self.totp_edit.text()
@@ -156,6 +303,26 @@ class EntryDialog(Dialog):
         self._update_strength()
         self._totp_changed()
         self.title_edit.setFocus()
+
+    # ------------------------------------------------------------------ sizing
+    def showEvent(self, event):  # noqa: N802
+        super().showEvent(event)
+        self._fit()
+
+    def refit(self) -> None:
+        QTimer.singleShot(0, self._fit)
+
+    def _fit(self) -> None:
+        """Grow to show all fields, up to the screen height (then the form scrolls)."""
+        lay = self._content.layout()
+        width = self._scroll.viewport().width()
+        need = (lay.totalHeightForWidth(width) if lay.hasHeightForWidth()
+                else lay.totalSizeHint().height())
+        chrome = self.height() - self._scroll.height()
+        screen = self.screen().availableGeometry().height() if self.screen() else 900
+        target = min(need + chrome + 4, screen - 60)
+        if target > self.height():
+            self.resize(self.width(), target)
 
     # ------------------------------------------------------------------ password
     def _open_generator(self) -> None:
@@ -309,6 +476,9 @@ class EntryDialog(Dialog):
         entry.notes = self.notes_edit.toPlainText()
         entry.totp = self._totp
         entry.favorite = self.favorite_check.isChecked()
+        entry.folder = normalize_folder(self.folder_combo.currentText())
+        entry.tags = normalize_tags(self.tags_edit.text())
+        entry.fields = self.fields_editor.fields()
         entry.touch()
 
     def build_entry(self) -> Entry:

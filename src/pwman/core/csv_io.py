@@ -13,7 +13,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from . import totp
-from .models import Entry, now_iso
+from .models import CustomField, Entry, normalize_folder, normalize_tags, now_iso
 
 COLUMN_ALIASES = {
     "title": ["title", "name", "account", "website name", "item name", "entry"],
@@ -29,7 +29,14 @@ COLUMN_ALIASES = {
     "password_changed": ["timepasswordchanged", "password changed", "last modified", "modified",
                          "lastmodified", "modifytime"],
     "created": ["timecreated", "created", "creation time", "createtime"],
+    "folder": ["folder", "group", "grouping", "category", "path", "folder name", "vault"],
+    "tags": ["tags", "tag", "labels", "keywords"],
+    "fields": ["fields", "custom fields", "custom_fields", "extra fields"],
 }
+
+# Custom fields whose name looks like one of these are imported as hidden values.
+_SECRET_FIELD_WORDS = ("pin", "password", "passcode", "secret", "answer", "cvv", "cvc",
+                       "security code", "private", "token", "key", "seed", "recovery")
 
 
 class ImportResult:
@@ -80,6 +87,35 @@ def _title_from_url(url: str) -> str:
     return host[4:] if host.startswith("www.") else host
 
 
+def _parse_fields(text: str) -> list[CustomField]:
+    """Bitwarden-style custom fields: one 'name: value' per line."""
+    out = []
+    for line in (text or "").splitlines():
+        if not line.strip():
+            continue
+        name, sep, value = line.partition(":")
+        if not sep:
+            name, value = "Field", line
+        name, value = name.strip() or "Field", value.strip()
+        hidden = any(word in name.casefold() for word in _SECRET_FIELD_WORDS)
+        out.append(CustomField(name, value, hidden))
+    return out
+
+
+def _strip_common_root(entries: list[Entry]) -> None:
+    """KeePass(XC) exports start every group with the root group's name ("Root/Work").
+
+    If every folder shares the same first component and there are no entries without a
+    folder, drop it.
+    """
+    firsts = {e.folder.split("/")[0] for e in entries}
+    if len(entries) > 1 and len(firsts) == 1 and "" not in firsts:
+        root = firsts.pop()
+        if root.casefold() in {"root", "passwords", "keepass", "database", "all"}:
+            for e in entries:
+                e.folder = normalize_folder(e.folder[len(root):])
+
+
 def parse_csv_text(text: str) -> ImportResult:
     result = ImportResult()
     text = text.lstrip("﻿")
@@ -123,6 +159,9 @@ def parse_csv_text(text: str) -> ImportResult:
             favorite=cell(row, "favorite").lower() in {"1", "true", "yes", "x", "*"},
             created_at=created,
             password_changed_at=changed,
+            folder=normalize_folder(cell(row, "folder")),
+            tags=normalize_tags(cell(row, "tags")),
+            fields=_parse_fields(cell(row, "fields")),
         )
         secret = cell(row, "totp")
         if secret:
@@ -131,6 +170,7 @@ def parse_csv_text(text: str) -> ImportResult:
             except ValueError as exc:
                 result.warnings.append(f"Line {line_no} ({entry.title}): 2FA not imported - {exc}")
         result.entries.append(entry)
+    _strip_common_root(result.entries)
     return result
 
 
@@ -145,7 +185,7 @@ def parse_csv_file(path: Path | str) -> ImportResult:
 
 
 EXPORT_COLUMNS = ["title", "username", "password", "url", "notes", "totp", "favorite",
-                  "created", "password_changed"]
+                  "folder", "tags", "fields", "created", "password_changed"]
 
 
 def export_csv_text(entries: list[Entry]) -> str:
@@ -156,6 +196,8 @@ def export_csv_text(entries: list[Entry]) -> str:
         writer.writerow([
             e.title, e.username, e.password, e.url, e.notes,
             totp.to_otpauth_uri(e.totp, e.username or e.title) if e.totp else "",
-            "1" if e.favorite else "", e.created_at, e.password_changed_at,
+            "1" if e.favorite else "", e.folder, ", ".join(e.tags),
+            "\n".join(f"{f.name}: {f.value}" for f in e.fields),
+            e.created_at, e.password_changed_at,
         ])
     return buf.getvalue()

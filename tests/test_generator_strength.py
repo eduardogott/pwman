@@ -76,9 +76,24 @@ def test_age_reduces_score():
     fresh = strength.evaluate(pw, changed_at=(now - timedelta(days=10)).isoformat(), now=now)
     old = strength.evaluate(pw, changed_at=(now - timedelta(days=400)).isoformat(), now=now)
     ancient = strength.evaluate(pw, changed_at=(now - timedelta(days=1000)).isoformat(), now=now)
-    assert fresh.score > old.score > ancient.score
-    assert fresh.age_days == 10 and fresh.age_score == 100
+    almost = strength.evaluate(pw, changed_at=(now - timedelta(days=360)).isoformat(), now=now)
+    assert fresh.score == almost.score > old.score > ancient.score
+    assert fresh.age_days == 10 and fresh.age_score == 100 and almost.age_score == 100
     assert any("days old" in f for f in old.feedback)
+    assert not any("days old" in f for f in almost.feedback)
+    # The penalty is mild: at most 25 %, so a strong password never drops below "Good".
+    very_old = strength.evaluate(pw, changed_at=(now - timedelta(days=5000)).isoformat(), now=now)
+    assert very_old.age_score == 0
+    assert very_old.score == round(very_old.quality * 0.75)
+    assert very_old.label == "Good"
+    # 2 years old with the default 365-day maximum: half-way through the ramp -> -12.5 %.
+    two_years = strength.evaluate(pw, changed_at=(now - timedelta(days=730)).isoformat(), now=now)
+    assert two_years.age_score == 50
+    assert two_years.score == round(two_years.quality * 0.875)
+    # Age can be ignored completely.
+    ignored = strength.evaluate(pw, changed_at=(now - timedelta(days=5000)).isoformat(),
+                                max_age_days=0, now=now)
+    assert ignored.age_score is None and ignored.score == ignored.quality
 
 
 def test_length_and_variety_subscores():

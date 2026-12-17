@@ -74,7 +74,8 @@ class SettingsDialog(Dialog):
         self.max_age.setSpecialValueText("Ignore age")
         self.max_age.setSingleStep(30)
         self.max_age.setValue(settings.password_max_age_days)
-        self.max_age.setToolTip("Passwords older than this are flagged as 'old' and score lower.")
+        self.max_age.setToolTip("Passwords older than this are flagged as 'old'. After that their score "
+                                "drops slowly, by at most 25 % (reached at 3x this age).")
         form2.addRow("Recommend changing passwords after", self.max_age)
         self.backups = QSpinBox()
         self.backups.setRange(0, 100)

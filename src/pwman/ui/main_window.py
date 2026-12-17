@@ -9,19 +9,21 @@ from pathlib import Path
 from PySide6.QtCore import QByteArray, QEvent, QLockFile, QObject, Qt, QTimer, QUrl
 from PySide6.QtGui import QAction, QDesktopServices, QKeySequence, QPixmap
 from PySide6.QtWidgets import (
-    QApplication, QDialog, QFileDialog, QHBoxLayout, QLabel, QMainWindow, QMessageBox,
-    QStackedWidget, QVBoxLayout, QWidget,
+    QApplication, QDialog, QFileDialog, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMainWindow,
+    QMessageBox, QStackedWidget, QVBoxLayout, QWidget,
 )
 
 from .. import APP_NAME, __version__
 from ..config import AppConfig, data_dir
 from ..core import csv_io, strength
+from ..core.models import FOLDER_SEP, normalize_folder
 from ..core.vault import FILE_SUFFIX, Vault, VaultError, WrongSecretError
 from . import platform, theme
 from .app_icon import app_icon, render
 from .dialogs import HistoryDialog, ImportPreviewDialog, SecurityReportDialog, SettingsDialog
 from .entry_dialog import EntryDialog
 from .generator_dialog import GeneratorDialog
+from .large_type import LargeTypeDialog
 from .services import ActivityMonitor, SecureClipboard, Task
 from .vault_dialogs import (
     ChangePasswordDialog, ConfirmPasswordDialog, CreateVaultDialog, RecoverAccessDialog,
@@ -231,12 +233,14 @@ class MainWindow(QMainWindow):
         e = mb.addMenu("&Entry")
         v = self.vault_view
         self._action(e, "New entry", self.new_entry, "Ctrl+N")
+        self._action(e, "New folder...", lambda: self.new_folder(v.current_folder()), "Ctrl+Shift+N")
         self._action(e, "Edit entry", lambda: v._emit_current(v.edit_requested), "Ctrl+E")
         self._action(e, "Delete entry", lambda: v._emit_current(v.delete_requested), "Del")
         e.addSeparator()
         self._action(e, "Copy username", v.copy_username, "Ctrl+B")
         self._action(e, "Copy password\t(Ctrl+C in the list)", v.copy_password)
         self._action(e, "Copy 2FA code", v.copy_totp, "Ctrl+T")
+        self._action(e, "Show password in large type", v.show_large_type, "Ctrl+Shift+P")
         self._action(e, "Open website", v.open_url, "Ctrl+U")
         e.addSeparator()
         self._action(e, "Find...", v.focus_search, "Ctrl+F")
@@ -262,6 +266,13 @@ class MainWindow(QMainWindow):
         v.security_requested.connect(self.open_security_report)
         v.settings_requested.connect(self.open_settings)
         v.lock_requested.connect(self.lock)
+        v.large_type_requested.connect(self.show_large_type)
+        v.move_requested.connect(self.move_entries)
+        v.new_folder_requested.connect(self.new_folder)
+        v.rename_folder_requested.connect(self.rename_folder)
+        v.delete_folder_requested.connect(self.delete_folder)
+        v.rename_tag_requested.connect(self.rename_tag)
+        v.delete_tag_requested.connect(self.delete_tag)
 
     # ------------------------------------------------------------------ state
     @property
@@ -319,7 +330,8 @@ class MainWindow(QMainWindow):
         for act in self._unlocked_actions:
             act.setEnabled(True)
         self._apply_vault_settings()
-        self.vault_view.set_entries(vault.entries, vault.settings.password_max_age_days)
+        self.vault_view.set_entries(vault.entries, vault.settings.password_max_age_days,
+                                    folders=vault.all_folders())
         self.stack.setCurrentWidget(self.vault_view)
         self.setWindowTitle(f"{vault.path.stem} - {APP_NAME}")
         self.unlock_page.password.clear()
@@ -366,7 +378,7 @@ class MainWindow(QMainWindow):
     def reload_view(self, select: str | None = None) -> None:
         if self.unlocked:
             self.vault_view.set_entries(self.vault.entries, self.vault.settings.password_max_age_days,
-                                        select)
+                                        select, folders=self.vault.all_folders())
 
     # ------------------------------------------------------------------ vault files
     def _suggest_new_path(self) -> Path:
@@ -419,7 +431,8 @@ class MainWindow(QMainWindow):
         if not self.unlocked:
             return
         dlg = EntryDialog(self.config, None, self.vault.settings.password_max_age_days,
-                          self._reuse_lookup, self)
+                          self._reuse_lookup, self, folders=self.vault.all_folders(),
+                          tags=self.vault.all_tags(), default_folder=self.vault_view.current_folder())
         accepted = dlg.exec() == QDialog.Accepted
         self.config.save()
         if not accepted or not self.unlocked:
@@ -435,7 +448,8 @@ class MainWindow(QMainWindow):
         if entry is None:
             return
         dlg = EntryDialog(self.config, entry, self.vault.settings.password_max_age_days,
-                          self._reuse_lookup, self)
+                          self._reuse_lookup, self, folders=self.vault.all_folders(),
+                          tags=self.vault.all_tags())
         accepted = dlg.exec() == QDialog.Accepted
         self.config.save()
         if not accepted or not self.unlocked:
@@ -467,6 +481,118 @@ class MainWindow(QMainWindow):
             entry.touch()
             self.save()
             self.reload_view(entry_id)
+
+    def show_large_type(self, value: str, title: str) -> None:
+        if value and self.unlocked:
+            LargeTypeDialog(value, title, self).exec()
+
+    # ------------------------------------------------------------------ folders & tags
+    def _ask_text(self, title: str, prompt: str, text: str = "") -> str | None:
+        value, ok = QInputDialog.getText(self, title, prompt, QLineEdit.Normal, text)
+        return value if ok and self.unlocked else None
+
+    def move_entries(self, entry_ids: list[str], folder: str) -> None:
+        if not self.unlocked:
+            return
+        moved = 0
+        for entry_id in entry_ids:
+            entry = self.vault.get(entry_id)
+            if entry is not None and entry.folder != folder:
+                entry.folder = folder
+                entry.touch()
+                moved += 1
+        if not moved:
+            return
+        if self.save():
+            where = folder.replace(FOLDER_SEP, " › ") if folder else "No folder"
+            self.toast.show_message(f"Moved to {where}.")
+        self.reload_view()
+
+    def new_folder(self, parent: str = "", entry_ids: list[str] | None = None) -> None:
+        if not self.unlocked:
+            return
+        where = f" inside “{parent.replace(FOLDER_SEP, ' › ')}”" if parent else ""
+        name = self._ask_text("New folder", f"Folder name{where}:\n(use / to create sub-folders, "
+                                            "e.g. Work/Servers)")
+        if not name or not normalize_folder(name):
+            return
+        path = self.vault.add_folder(f"{parent}{FOLDER_SEP}{name}" if parent else name)
+        if entry_ids:
+            for entry_id in entry_ids:
+                entry = self.vault.get(entry_id)
+                if entry is not None:
+                    entry.folder = path
+                    entry.touch()
+        if self.save():
+            self.toast.show_message(f"Folder “{path.replace(FOLDER_SEP, ' › ')}” created.")
+        self.reload_view()
+        if not entry_ids:
+            self.vault_view.select_key(("folder", path))
+
+    def rename_folder(self, path: str) -> None:
+        if not self.unlocked:
+            return
+        new = self._ask_text("Rename folder", "New name (edit the path to move it, e.g. "
+                                              "Work/Old):", path)
+        if not new or normalize_folder(new) == path:
+            return
+        try:
+            new_path = self.vault.rename_folder(path, new)
+        except VaultError as exc:
+            QMessageBox.warning(self, "Rename folder", str(exc))
+            return
+        self.vault_view._collapsed.discard(path)
+        if self.save():
+            self.toast.show_message("Folder renamed.")
+        self.reload_view()
+        self.vault_view.select_key(("folder", new_path))
+
+    def delete_folder(self, path: str) -> None:
+        if not self.unlocked:
+            return
+        parent = path.rpartition(FOLDER_SEP)[0]
+        count = sum(1 for e in self.vault.entries if e.folder and
+                    (e.folder == path or e.folder.startswith(path + FOLDER_SEP)))
+        dest = f"“{parent.replace(FOLDER_SEP, ' › ')}”" if parent else "“No folder”"
+        detail = (f"Its {count} entr{'y' if count == 1 else 'ies'} (including sub-folders) will "
+                  f"move to {dest}. No entries are deleted." if count else "It is empty.")
+        answer = QMessageBox.question(self, "Delete folder", f"Delete the folder “{path}”?\n\n{detail}",
+                                      QMessageBox.Yes | QMessageBox.Cancel, QMessageBox.Cancel)
+        if answer != QMessageBox.Yes or not self.unlocked:
+            return
+        self.vault.delete_folder(path)
+        if self.save():
+            self.toast.show_message("Folder deleted.")
+        self.reload_view()
+
+    def rename_tag(self, tag: str) -> None:
+        if not self.unlocked:
+            return
+        new = self._ask_text("Rename tag", "New name:", tag)
+        if not new or new.strip() == tag:
+            return
+        try:
+            self.vault.rename_tag(tag, new)
+        except VaultError as exc:
+            QMessageBox.warning(self, "Rename tag", str(exc))
+            return
+        if self.save():
+            self.toast.show_message("Tag renamed.")
+        self.reload_view()
+
+    def delete_tag(self, tag: str) -> None:
+        if not self.unlocked:
+            return
+        answer = QMessageBox.question(self, "Remove tag",
+                                      f"Remove the tag “{tag}” from all entries?\n\nThe entries "
+                                      "themselves are kept.", QMessageBox.Yes | QMessageBox.Cancel,
+                                      QMessageBox.Cancel)
+        if answer != QMessageBox.Yes or not self.unlocked:
+            return
+        n = self.vault.delete_tag(tag)
+        if self.save():
+            self.toast.show_message(f"Tag removed from {n} entr{'y' if n == 1 else 'ies'}.")
+        self.reload_view()
 
     def show_history(self, entry_id: str) -> None:
         entry = self.vault.get(entry_id) if self.unlocked else None
@@ -648,6 +774,8 @@ class MainWindow(QMainWindow):
             "Ctrl+B\tCopy username\n"
             "Ctrl+C\tCopy password (when the list has focus)\n"
             "Ctrl+T\tCopy 2FA code\n"
+            "Ctrl+Shift+P\tShow password in large type\n"
+            "Ctrl+Shift+N\tNew folder\n"
             "Ctrl+U\tOpen website\n"
             "Ctrl+G\tPassword generator\n"
             "Ctrl+L\tLock\n"

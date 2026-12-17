@@ -94,15 +94,16 @@ def apply(app: QApplication, mode: str = "system") -> None:
     if font.pointSizeF() < 10:
         font.setPointSizeF(10)
         app.setFont(font)
-    up, down = _arrow_files(c["muted"])
-    app.setStyleSheet(STYLE_SHEET.format(**c, arrow_up=up, arrow_down=down))
+    up, down, right = _arrow_files(c["muted"])
+    app.setStyleSheet(STYLE_SHEET.format(**c, arrow_up=up, arrow_down=down, arrow_right=right))
 
 
-def _arrow_files(color: str) -> tuple[str, str]:
-    """Style sheets can only load arrow images from files, so write two tiny SVGs."""
+def _arrow_files(color: str) -> tuple[str, str, str]:
+    """Style sheets can only load arrow images from files, so write tiny SVGs."""
     folder = Path(tempfile.gettempdir()) / "pwman-ui"
     paths = []
-    for name, points in (("up", "3,10 8,5 13,10"), ("down", "3,6 8,11 13,6")):
+    for name, points in (("up", "3,10 8,5 13,10"), ("down", "3,6 8,11 13,6"),
+                         ("right", "6,3 11,8 6,13")):
         path = folder / f"chevron-{name}-{color.lstrip('#')}.svg"
         if not path.exists():
             try:
@@ -114,7 +115,7 @@ def _arrow_files(color: str) -> tuple[str, str]:
             except OSError:
                 pass
         paths.append(path.as_posix())
-    return paths[0], paths[1]
+    return paths[0], paths[1], paths[2]
 
 
 STYLE_SHEET = """
@@ -174,10 +175,19 @@ QToolButton:checked {{ background: {selection}; }}
 QListView, QListWidget, QTableWidget, QTreeWidget {{
     background: {surface}; border: 1px solid {border}; border-radius: 8px; outline: none;
 }}
-QListWidget#Sidebar {{ background: transparent; border: none; }}
-QListWidget#Sidebar::item {{ padding: 7px 10px; border-radius: 6px; margin: 1px 4px; }}
-QListWidget#Sidebar::item:selected {{ background: {selection}; color: {text}; }}
-QListWidget#Sidebar::item:hover:!selected {{ background: {hover}; }}
+QTreeWidget#Sidebar {{ background: transparent; border: none; show-decoration-selected: 0; }}
+QTreeWidget#Sidebar::item {{ padding: 6px 4px; border-radius: 6px; margin: 1px 4px 1px 0; }}
+QTreeWidget#Sidebar::item:selected {{ background: {selection}; color: {text}; }}
+QTreeWidget#Sidebar::item:hover:!selected {{ background: {hover}; }}
+QTreeWidget#Sidebar::branch, QTreeWidget#Sidebar::branch:selected,
+QTreeWidget#Sidebar::branch:has-children:selected {{ background: {bg}; image: none; }}
+QTreeWidget#Sidebar::branch:has-children:closed {{ image: url("{arrow_right}"); }}
+QTreeWidget#Sidebar::branch:has-children:open {{ image: url("{arrow_down}"); }}
+QPushButton[chip="true"] {{
+    background: {surface_alt}; border: none; border-radius: 10px; padding: 2px 9px 2px 7px;
+    color: {muted}; min-height: 16px; font-size: 9pt;
+}}
+QPushButton[chip="true"]:hover {{ background: {selection}; color: {text}; }}
 QTableWidget::item:selected {{ background: {selection}; color: {text}; }}
 QHeaderView::section {{ background: {surface_alt}; border: none; border-bottom: 1px solid {border}; padding: 5px 8px; }}
 

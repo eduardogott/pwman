@@ -189,3 +189,48 @@ def test_unicode_password_normalization(tmp_path):
     # "é" as one code point vs. "e" + combining accent must unlock the same vault
     Vault.create(tmp_path / "u.pwm", "café-päss", kdf=FAST_KDF)
     Vault.unlock(tmp_path / "u.pwm", "café-päss")
+
+
+def test_folders_tags_and_custom_fields_roundtrip(tmp_path):
+    from pwman.core.models import CustomField
+    path = tmp_path / "v.pwm"
+    vault, _ = Vault.create(path, "pw", kdf=FAST_KDF)
+    e1 = Entry(title="Server", folder="Work/Servers", tags=["ssh", "Prod"],
+               fields=[CustomField("PIN", "1234", hidden=True), CustomField("Port", "22")])
+    e2 = Entry(title="Bank", folder="Personal")
+    vault.entries.extend([e1, e2])
+    vault.add_folder(" Empty / Folder ")
+    vault.save()
+
+    again = Vault.unlock(path, "pw")
+    got = again.get(e1.id)
+    assert got.folder == "Work/Servers" and got.tags == ["ssh", "Prod"]
+    assert got.fields == e1.fields and got.fields[0].hidden
+    assert again.all_folders() == ["Empty", "Empty/Folder", "Personal", "Work", "Work/Servers"]
+    assert again.all_tags() == ["Prod", "ssh"]
+    assert "1234" not in got.search_text() and "pin" in got.search_text()
+
+    assert again.rename_folder("Work", "Job") == "Job"
+    assert again.get(e1.id).folder == "Job/Servers"
+    with pytest.raises(VaultError):
+        again.rename_folder("Job", "Job/Inner")
+    assert again.delete_folder("Job/Servers") == 1
+    assert again.get(e1.id).folder == "Job"
+    assert "Job" in again.all_folders() and "Job/Servers" not in again.all_folders()
+    assert again.delete_folder("Empty") == 0
+    assert not any(f.startswith("Empty") for f in again.all_folders())
+
+    again.rename_tag("prod", "production")
+    assert again.get(e1.id).tags == ["ssh", "production"]
+    assert again.delete_tag("SSH") == 1
+    assert again.get(e1.id).tags == ["production"]
+
+
+def test_unknown_payload_keys_survive(tmp_path):
+    path = tmp_path / "v.pwm"
+    vault, _ = Vault.create(path, "pw", kdf=FAST_KDF)
+    vault._payload_extra["from_the_future"] = {"x": 1}
+    vault.save()
+    again = Vault.unlock(path, "pw")
+    again.save()
+    assert Vault.unlock(path, "pw")._payload_extra == {"from_the_future": {"x": 1}}

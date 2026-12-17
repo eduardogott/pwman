@@ -58,3 +58,44 @@ def test_export_import_roundtrip():
     assert [(e.title, e.password, e.favorite) for e in again] == [
         (e.title, e.password, e.favorite) for e in entries]
     assert again[0].totp == entries[0].totp
+
+
+KEEPASSXC = '''"Group","Title","Username","Password","URL","Notes","TOTP","Icon","Last Modified","Created"
+"Root/Work","VPN","me","v-pass","","","","0","2024-01-02T10:00:00Z","2023-01-02T10:00:00Z"
+"Root/Personal/Banks","Bank","me","b-pass","","","","0","2024-01-02T10:00:00Z","2023-01-02T10:00:00Z"
+'''
+
+BITWARDEN_FIELDS = """folder,favorite,type,name,notes,fields,reprompt,login_uri,login_username,login_password,login_totp
+Finance,,login,Card,,"PIN: 4321
+Branch: Downtown",0,,,c-pass,
+"""
+
+ONEPASSWORD = """Title,Url,Username,Password,OTPAuth,Favorite,Archived,Tags,Notes
+Mail,https://mail.example,me,m-pass,,,,"work, email",
+"""
+
+
+def test_keepassxc_groups_become_folders():
+    vpn, bank = csv_io.parse_csv_text(KEEPASSXC).entries
+    assert vpn.folder == "Work" and bank.folder == "Personal/Banks"
+    assert bank.password_changed_at.startswith("2024-01-02")
+
+
+def test_bitwarden_folder_and_custom_fields():
+    [card] = csv_io.parse_csv_text(BITWARDEN_FIELDS).entries
+    assert card.folder == "Finance"
+    assert [(f.name, f.value, f.hidden) for f in card.fields] == [
+        ("PIN", "4321", True), ("Branch", "Downtown", False)]
+
+
+def test_tags_column():
+    [mail] = csv_io.parse_csv_text(ONEPASSWORD).entries
+    assert mail.tags == ["work", "email"]
+
+
+def test_export_keeps_folders_tags_fields():
+    entries = csv_io.parse_csv_text(BITWARDEN_FIELDS).entries
+    entries[0].tags = ["money", "cards"]
+    [again] = csv_io.parse_csv_text(csv_io.export_csv_text(entries)).entries
+    assert again.folder == "Finance" and again.tags == ["money", "cards"]
+    assert [(f.name, f.value) for f in again.fields] == [("PIN", "4321"), ("Branch", "Downtown")]

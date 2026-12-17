@@ -30,7 +30,9 @@ from pathlib import Path
 
 from . import crypto
 from .crypto import KdfParams
-from .models import Entry, VaultSettings
+from .models import (
+    FOLDER_SEP, Entry, VaultSettings, folder_ancestors, in_folder, normalize_folder, normalize_tags,
+)
 
 FORMAT_NAME = "pwman-vault"
 FORMAT_VERSION = 1
@@ -38,6 +40,7 @@ FILE_SUFFIX = ".pwm"
 SLOT_MASTER = "master"
 SLOT_RECOVERY = "recovery"
 DEFAULT_KDF = KdfParams()
+_PAYLOAD_KEYS = {"entries", "settings", "folders"}
 
 
 class VaultError(Exception):
@@ -112,12 +115,17 @@ class Vault:
     """An unlocked vault. Holds the decrypted entries and the vault key in memory."""
 
     def __init__(self, path: Path, vault_key: bytes, header: dict,
-                 entries: list[Entry], settings: VaultSettings):
+                 entries: list[Entry], settings: VaultSettings,
+                 folders: list[str] | None = None, payload_extra: dict | None = None):
         self.path = Path(path)
         self._key: bytes | None = vault_key
         self._header = header
         self.entries = entries
         self.settings = settings
+        # Folders the user created explicitly (so empty folders survive). Folders that only
+        # appear on entries are added on the fly by all_folders().
+        self.folders: list[str] = folders or []
+        self._payload_extra = payload_extra or {}  # unknown payload keys from newer versions
         self._backed_up_this_session = False
 
     # ------------------------------------------------------------------ opening
@@ -180,9 +188,11 @@ class Vault:
         try:
             entries = [Entry.from_dict(e) for e in payload.get("entries", [])]
             settings = VaultSettings.from_dict(payload.get("settings", {}))
-        except (TypeError, ValueError, KeyError) as exc:
+            folders = [f for f in (normalize_folder(x) for x in payload.get("folders", [])) if f]
+        except (TypeError, ValueError, KeyError, AttributeError) as exc:
             raise CorruptVaultError("The vault contents could not be read.") from exc
-        return cls(path, key, header, entries, settings)
+        extra = {k: v for k, v in payload.items() if k not in _PAYLOAD_KEYS}
+        return cls(path, key, header, entries, settings, folders, extra)
 
     @staticmethod
     def _decrypt_payload(doc: dict, key: bytes) -> dict:
@@ -254,8 +264,10 @@ class Vault:
     def _serialize(self) -> bytes:
         key = self._require_key()
         payload = {
+            **self._payload_extra,
             "entries": [e.to_dict() for e in self.entries],
             "settings": self.settings.to_dict(),
+            "folders": sorted(set(self.folders), key=str.casefold),
         }
         plaintext = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         nonce, ciphertext = crypto.encrypt(key, plaintext, _canonical(self._header))
@@ -308,3 +320,81 @@ class Vault:
 
     def remove(self, entry_id: str) -> None:
         self.entries = [e for e in self.entries if e.id != entry_id]
+
+    # ------------------------------------------------------------------ folders & tags
+    def all_folders(self) -> list[str]:
+        """Every folder (explicit, used by an entry, or a parent of one), sorted."""
+        found: set[str] = set()
+        for path in [*self.folders, *(e.folder for e in self.entries)]:
+            found.update(folder_ancestors(path))
+        return sorted(found, key=lambda f: [p.casefold() for p in f.split(FOLDER_SEP)])
+
+    def add_folder(self, path: str) -> str:
+        path = normalize_folder(path)
+        if not path:
+            raise VaultError("Please enter a folder name.")
+        if path not in self.folders:
+            self.folders.append(path)
+        return path
+
+    def rename_folder(self, old: str, new: str) -> str:
+        """Rename/move a folder (and its sub-folders). Returns the new normalized path."""
+        new = normalize_folder(new)
+        if not new:
+            raise VaultError("Please enter a folder name.")
+        if new != old and in_folder(new, old):
+            raise VaultError("A folder can't be moved into itself.")
+
+        def moved(path: str) -> str:
+            return new + path[len(old):] if in_folder(path, old) else path
+
+        self.folders = sorted({moved(f) for f in self.folders})
+        for e in self.entries:
+            if e.folder and in_folder(e.folder, old):
+                e.folder = moved(e.folder)
+                e.touch()
+        return new
+
+    def delete_folder(self, path: str) -> int:
+        """Remove a folder and its sub-folders. Their entries move to the parent folder.
+
+        Returns the number of entries that were moved. Entries are never deleted.
+        """
+        parent = path.rpartition(FOLDER_SEP)[0]
+        self.folders = [f for f in self.folders if not in_folder(f, path)]
+        if parent and parent not in self.folders:
+            self.folders.append(parent)
+        moved = 0
+        for e in self.entries:
+            if e.folder and in_folder(e.folder, path):
+                e.folder = parent
+                e.touch()
+                moved += 1
+        return moved
+
+    def all_tags(self) -> list[str]:
+        tags: dict[str, str] = {}
+        for e in self.entries:
+            for t in e.tags:
+                tags.setdefault(t.casefold(), t)
+        return sorted(tags.values(), key=str.casefold)
+
+    def rename_tag(self, old: str, new: str) -> None:
+        new_tags = normalize_tags([new])
+        if not new_tags:
+            raise VaultError("Please enter a tag name.")
+        for e in self.entries:
+            if any(t.casefold() == old.casefold() for t in e.tags):
+                e.tags = normalize_tags([new_tags[0] if t.casefold() == old.casefold() else t
+                                         for t in e.tags])
+                e.touch()
+
+    def delete_tag(self, tag: str) -> int:
+        count = 0
+        for e in self.entries:
+            kept = [t for t in e.tags if t.casefold() != tag.casefold()]
+            if len(kept) != len(e.tags):
+                e.tags = kept
+                e.touch()
+                count += 1
+        return count

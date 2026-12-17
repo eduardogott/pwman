@@ -118,9 +118,9 @@ class PasswordEdit(QLineEdit):
         self.setEchoMode(QLineEdit.Password)
         self.setPlaceholderText(placeholder)
         self.setFont(theme.monospace_font())
-        self._toggle = self.addAction(icons.icon("eye"), QLineEdit.TrailingPosition)
-        self._toggle.setToolTip("Show / hide")
-        self._toggle.triggered.connect(self.toggle_visible)
+        self.toggle_action = self.addAction(icons.icon("eye"), QLineEdit.TrailingPosition)
+        self.toggle_action.setToolTip("Show / hide")
+        self.toggle_action.triggered.connect(self.toggle_visible)
         self._caps = False
 
     def toggle_visible(self) -> None:
@@ -128,7 +128,7 @@ class PasswordEdit(QLineEdit):
 
     def set_visible(self, visible: bool) -> None:
         self.setEchoMode(QLineEdit.Normal if visible else QLineEdit.Password)
-        self._toggle.setIcon(icons.icon("eye-off" if visible else "eye"))
+        self.toggle_action.setIcon(icons.icon("eye-off" if visible else "eye"))
 
     def _check_caps(self) -> None:
         caps = platform.caps_lock_on()
@@ -198,7 +198,8 @@ class ScoreBreakdown(QWidget):
                                          "common passwords)"),
             ("length", "Length", "Number of characters - 16+ is ideal"),
             ("variety", "Variety", "Mix of lower/upper case, numbers and symbols"),
-            ("age", "Age", "Days since the password was last changed")]
+            ("age", "Age", "Days since the password was last changed. No penalty until the maximum "
+                            "age set in Settings, then the score drops slowly (at most 25 %).")]
 
     def __init__(self, parent=None):
         super().__init__(parent)
