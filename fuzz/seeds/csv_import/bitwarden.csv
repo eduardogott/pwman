@@ -1,0 +1,5 @@
+folder,favorite,type,name,notes,fields,reprompt,login_uri,login_username,login_password,login_totp
+,1,login,Bank,,,0,https://bank.example,dana,b-pass,otpauth://totp/Bank:dana?secret=JBSWY3DPEHPK3PXP&issuer=Bank
+,,note,Safe,Combination 12-34-56,,0,,,,
+,,card,Visa,,"Card number: 4111
+Expiry date: 12/29",0,,,,

@@ -38,6 +38,18 @@ export function formatDateTime(iso: string | null | undefined): string {
   });
 }
 
+/** "today", "yesterday", "5 days ago", or a date for anything older than a month. */
+export function relativeDate(iso: string | null | undefined): string {
+  if (!iso) return "-";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "-";
+  const days = Math.floor((Date.now() - d.getTime()) / 86_400_000);
+  if (days <= 0) return "today";
+  if (days === 1) return "yesterday";
+  if (days < 31) return `${days} days ago`;
+  return formatDate(iso);
+}
+
 export function plural(n: number, one: string, many = `${one}s`): string {
   return `${n} ${n === 1 ? one : many}`;
 }

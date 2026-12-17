@@ -3,7 +3,7 @@
   import { api, errorMessage } from "../lib/api";
   import { confirm } from "../lib/actions";
   import { avatarColor, avatarLetter, formatCode } from "../lib/format";
-  import type { CustomField, EntryEdit, StrengthReport, TotpPreview } from "../lib/types";
+  import type { CustomField, EntryEdit, FieldSpec, StrengthReport, Template, TotpPreview } from "../lib/types";
   import { ui } from "../lib/ui.svelte";
   import Icon from "../components/Icon.svelte";
   import Modal from "../components/Modal.svelte";
@@ -13,12 +13,17 @@
   import ChooseTotpDialog from "./ChooseTotpDialog.svelte";
   import GeneratorDialog from "./GeneratorDialog.svelte";
 
-  let { id = null, folder = "", close }: { id?: string | null; folder?: string; close: (id: string | null) => void } = $props();
+  let {
+    id = null,
+    folder = "",
+    template: initialTemplate = "",
+    close,
+  }: { id?: string | null; folder?: string; template?: string; close: (id: string | null) => void } = $props();
 
   // svelte-ignore state_referenced_locally
   let edit = $state<EntryEdit>({
     id: null, title: "", username: "", password: "", url: "", notes: "",
-    favorite: false, folder, tags: [], fields: [], totp: "",
+    favorite: false, folder, tags: [], fields: [], totp: "", template: "",
   });
   let original = "";
   // svelte-ignore state_referenced_locally
@@ -34,6 +39,47 @@
   const folders = $derived(ui.view?.folders.map((f) => f.path) ?? []);
   const allTags = $derived(ui.view?.tags.map((t) => t.name) ?? []);
 
+  // ---------------------------------------------------------------- entry types
+
+  const SHORT: Record<string, string> = { "": "Login", card: "Card", wifi: "Wi-Fi", note: "Note", bank: "Bank", license: "License" };
+  const t = $derived(ui.template(edit.template));
+  /** Template fields that are still empty are not saved (they come back when editing). */
+  const specFor = (tpl: Template, name: string): FieldSpec | undefined =>
+    tpl.fields.find((f) => f.name.toLowerCase() === name.trim().toLowerCase());
+  const typed = $derived(edit.fields.map((f, i) => ({ f, i, spec: specFor(t, f.name) })).filter((x) => x.spec));
+  const custom = $derived(edit.fields.map((f, i) => ({ f, i })).filter((x) => !specFor(t, x.f.name)));
+  // Standard fields: shown when the type uses them, or when they hold something.
+  const showUsername = $derived(t.username !== null || !!edit.username);
+  const showPassword = $derived(t.password !== null || !!edit.password);
+  const showUrl = $derived(t.url !== null || !!edit.url);
+  const showTotp = $derived(t.totp || !!edit.totp);
+  let concealed = $state<Record<number, boolean>>({});
+  /** "payment card", "Wi-Fi network", "entry". */
+  const noun = $derived(!t.id ? "entry" : /^[A-Z][a-z]/.test(t.label) ? t.label[0].toLowerCase() + t.label.slice(1) : t.label);
+
+  /** Switch the entry type, keeping every value that was typed in. */
+  function setTemplate(next: string) {
+    const from = ui.template(edit.template);
+    const to = ui.template(next);
+    // Drop the old type's fields that hold nothing (or just the default choice of a list).
+    const unused = (f: CustomField) => {
+      const spec = specFor(from, f.name);
+      return !!spec && (!f.value || (spec.kind === "select" && f.value === spec.options[0]));
+    };
+    const kept = edit.fields.filter((f) => !unused(f));
+    const missing = to.fields
+      .filter((spec) => !kept.some((f) => f.name.trim().toLowerCase() === spec.name.toLowerCase()))
+      .map((spec) => ({ name: spec.name, value: spec.kind === "select" ? spec.options[0] : "", hidden: spec.hidden }) satisfies CustomField);
+    // The type's fields first, in its order, then everything else.
+    const order = (f: CustomField) => {
+      const idx = to.fields.findIndex((spec) => spec.name.toLowerCase() === f.name.trim().toLowerCase());
+      return idx < 0 ? to.fields.length : idx;
+    };
+    edit.fields = [...kept, ...missing].sort((a, b) => order(a) - order(b));
+    edit.template = to.id;
+    concealed = {};
+  }
+
   onMount(async () => {
     if (id) {
       try {
@@ -43,6 +89,9 @@
         close(null);
         return;
       }
+      setTemplate(edit.template);
+    } else {
+      setTemplate(initialTemplate);
     }
     original = JSON.stringify($state.snapshot(edit));
     loaded = true;
@@ -160,7 +209,9 @@
     busy = true;
     error = null;
     try {
-      const result = await api.saveEntry($state.snapshot(edit));
+      const data = $state.snapshot(edit);
+      data.fields = data.fields.filter((f) => f.value || !specFor(t, f.name));
+      const result = await api.saveEntry(data);
       ui.setView(result.view);
       if (result.save_error) ui.toast(result.save_error, "error");
       else ui.toast(id ? "Changes saved." : `Added “${edit.title.trim()}”.`);
@@ -191,14 +242,76 @@
   }
 </script>
 
-<Modal title={id ? "Edit entry" : "New entry"} width={660} onclose={cancel} {busy}>
+{#snippet specInput(x: { f: CustomField; i: number; spec?: FieldSpec })}
+  {@const spec = x.spec!}
+  {@const fid = `ed-f${x.i}`}
+  <div class:wide={spec.kind === "multiline"}>
+    <label class="field-label" for={fid}>{spec.name}</label>
+    {#if spec.kind === "select"}
+      <select id={fid} class="input" bind:value={x.f.value}>
+        <option value="">-</option>
+        {#each spec.options as o (o)}<option value={o}>{o}</option>{/each}
+        {#if x.f.value && !spec.options.includes(x.f.value)}<option value={x.f.value}>{x.f.value}</option>{/if}
+      </select>
+    {:else if spec.kind === "multiline"}
+      <div class="with-btn">
+        <textarea
+          id={fid}
+          class="input grow mono-area"
+          class:concealed={x.f.hidden && concealed[x.i] !== false}
+          bind:value={x.f.value}
+          rows="4"
+          spellcheck="false"
+          placeholder={spec.placeholder}
+        ></textarea>
+        {#if x.f.hidden}
+          <button class="icon-btn" title={concealed[x.i] !== false ? "Show" : "Hide"} onclick={() => (concealed[x.i] = concealed[x.i] === false)}>
+            <Icon name={concealed[x.i] !== false ? "eye" : "eye-off"} size={17} />
+          </button>
+        {/if}
+      </div>
+    {:else if x.f.hidden}
+      <PasswordInput id={fid} bind:value={x.f.value} placeholder={spec.placeholder} showCaps={false} />
+    {:else}
+      <input
+        id={fid}
+        class="input"
+        class:mono={spec.kind === "card-number" || spec.kind === "expiry"}
+        bind:value={x.f.value}
+        placeholder={spec.placeholder}
+        inputmode={spec.kind === "card-number" || spec.kind === "pin" ? "numeric" : spec.kind === "email" ? "email" : spec.kind === "phone" ? "tel" : undefined}
+        spellcheck="false"
+        autocomplete="off"
+      />
+    {/if}
+  </div>
+{/snippet}
+
+<Modal title={`${id ? "Edit" : "New"} ${noun}`} width={700} onclose={cancel} {busy}>
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div class="editor" {onkeydown}>
+    <div class="types" role="radiogroup" aria-label="Type">
+      {#each ui.templates as tpl (tpl.id)}
+        <button
+          class="type-chip"
+          class:active={edit.template === tpl.id}
+          role="radio"
+          aria-checked={edit.template === tpl.id}
+          title={tpl.label}
+          onclick={() => setTemplate(tpl.id)}
+        >
+          <Icon name={tpl.icon} size={15} /> {SHORT[tpl.id] ?? tpl.label}
+        </button>
+      {/each}
+    </div>
+
     <div class="title-row">
-      <span class="avatar big" style="background: {avatarColor(edit.title)}">{avatarLetter(edit.title)}</span>
+      <span class="avatar big" style="background: {avatarColor(edit.title)}">
+        {#if t.id}<Icon name={t.icon} size={22} stroke={1.9} />{:else}{avatarLetter(edit.title)}{/if}
+      </span>
       <div class="grow">
         <label class="field-label" for="ed-title">Name</label>
-        <input id="ed-title" class="input title" bind:value={edit.title} placeholder="e.g. GitHub" spellcheck="false" data-autofocus />
+        <input id="ed-title" class="input title" bind:value={edit.title} placeholder={t.title_placeholder || "e.g. GitHub"} spellcheck="false" data-autofocus />
       </div>
       <label class="check fav" title="Favorites are listed first">
         <input type="checkbox" bind:checked={edit.favorite} />
@@ -206,19 +319,47 @@
       </label>
     </div>
 
-    <div class="two">
+    {#if t.id === "note"}
       <div>
-        <label class="field-label" for="ed-user">Username or email</label>
-        <input id="ed-user" class="input" bind:value={edit.username} spellcheck="false" autocomplete="off" />
+        <label class="field-label" for="ed-notes">{t.notes}</label>
+        <textarea id="ed-notes" class="input" bind:value={edit.notes} rows="10" spellcheck="false"></textarea>
       </div>
+    {/if}
+
+    {#snippet urlInput()}
       <div>
-        <label class="field-label" for="ed-url">Website</label>
+        <label class="field-label" for="ed-url">{t.url ?? "Website"}</label>
         <input id="ed-url" class="input" bind:value={edit.url} placeholder="example.com" spellcheck="false" />
       </div>
-    </div>
+    {/snippet}
 
+    {#if showUsername}
+      <div class="two">
+        <div>
+          <label class="field-label" for="ed-user">{t.username ?? "Username"}{t.id ? "" : " or email"}</label>
+          <input id="ed-user" class="input" bind:value={edit.username} spellcheck="false" autocomplete="off" />
+        </div>
+        {#if showUrl}{@render urlInput()}{/if}
+      </div>
+    {/if}
+
+    {#snippet typedFields()}
+      {#if typed.length}
+        <div class="spec-grid">
+          {#each typed as x (x.i)}{@render specInput(x)}{/each}
+        </div>
+      {/if}
+      {#if showUrl && !showUsername}
+        <div class="two">{@render urlInput()}</div>
+      {/if}
+    {/snippet}
+
+    <!-- Login-like types (bank, server): username and password first. Others: their own fields first. -->
+    {#if !showUsername}{@render typedFields()}{/if}
+
+    {#if showPassword}
     <div>
-      <label class="field-label" for="ed-password">Password</label>
+      <label class="field-label" for="ed-password">{t.password ?? "Password"}</label>
       <div class="with-btn">
         <div class="grow"><PasswordInput id="ed-password" bind:value={edit.password} /></div>
         <button class="btn" onclick={generate} title="Password generator (Ctrl+G)"><Icon name="dice" size={17} /> Generate</button>
@@ -233,7 +374,11 @@
         {/if}
       </div>
     </div>
+    {/if}
 
+    {#if showUsername}{@render typedFields()}{/if}
+
+    {#if showTotp}
     <section class="totp card">
       <div class="totp-head">
         <span class="field-label"><Icon name="shield" size={14} /> 2FA code (authenticator)</span>
@@ -268,6 +413,7 @@
         </p>
       {/if}
     </section>
+    {/if}
 
     <div class="two">
       <div>
@@ -284,8 +430,8 @@
     </div>
 
     <div>
-      <span class="field-label">Custom fields</span>
-      {#each edit.fields as field, i (i)}
+      <span class="field-label">{typed.length ? "More fields" : "Custom fields"}</span>
+      {#each custom as { f: field, i } (i)}
         <div class="field-row">
           <input class="input field-name" bind:value={field.name} placeholder="Name (e.g. PIN)" spellcheck="false" aria-label="Field name" />
           <div class="grow">
@@ -312,10 +458,12 @@
       </div>
     </div>
 
-    <div>
-      <label class="field-label" for="ed-notes">Notes</label>
-      <textarea id="ed-notes" class="input" bind:value={edit.notes} rows="3" spellcheck="false"></textarea>
-    </div>
+    {#if t.id !== "note"}
+      <div>
+        <label class="field-label" for="ed-notes">{t.notes}</label>
+        <textarea id="ed-notes" class="input" bind:value={edit.notes} rows="3" spellcheck="false"></textarea>
+      </div>
+    {/if}
 
     {#if error}<p class="error-text">{error}</p>{/if}
   </div>
@@ -331,6 +479,60 @@
     display: flex;
     flex-direction: column;
     gap: 16px;
+  }
+
+  .types {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+    margin-top: -4px;
+  }
+
+  .type-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 30px;
+    padding: 0 8px;
+    border: 1px solid var(--border);
+    border-radius: 15px;
+    background: var(--surface);
+    color: var(--muted);
+    font: inherit;
+    font-size: 13px;
+    cursor: pointer;
+  }
+
+  .type-chip:hover {
+    background: var(--hover);
+    color: var(--text);
+  }
+
+  .type-chip.active {
+    border-color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 12%, var(--surface));
+    color: var(--accent);
+    font-weight: 600;
+  }
+
+  .spec-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 14px;
+  }
+
+  .spec-grid .wide {
+    grid-column: 1 / -1;
+  }
+
+  .mono-area {
+    font-family: var(--mono);
+    font-size: 12.5px;
+    resize: vertical;
+  }
+
+  .concealed {
+    -webkit-text-security: disc;
   }
 
   .title-row {

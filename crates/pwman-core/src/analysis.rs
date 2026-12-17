@@ -11,10 +11,11 @@ use crate::strength::{self, Context, StrengthReport};
 /// Below "Fair".
 pub const WEAK_THRESHOLD: u32 = 40;
 
-/// entry id -> number of *other* entries sharing the same password.
+/// entry id -> number of *other* active entries sharing the same password.
+/// Archived entries are ignored (they don't count as reuse).
 pub fn reuse_counts(entries: &[Entry]) -> HashMap<String, usize> {
     let mut by_password: HashMap<&str, Vec<&str>> = HashMap::new();
-    for e in entries.iter().filter(|e| !e.password.is_empty()) {
+    for e in entries.iter().filter(|e| !e.password.is_empty() && !e.is_archived()) {
         by_password.entry(e.password.as_str()).or_default().push(e.id.as_str());
     }
     let mut counts = HashMap::new();
@@ -51,11 +52,12 @@ pub struct SecurityReport {
     pub rated: usize,
 }
 
+/// Rate every active entry. Archived entries are left out completely.
 pub fn build_report(entries: &[Entry], max_age_days: u32, now: OffsetDateTime) -> SecurityReport {
     let mut report = SecurityReport { overall: 100, ..Default::default() };
     let reuse = reuse_counts(entries);
     let mut scores = Vec::new();
-    for e in entries.iter().filter(|e| !e.password.is_empty()) {
+    for e in entries.iter().filter(|e| !e.password.is_empty() && !e.is_archived()) {
         let r = rate_entry(e, max_age_days, reuse.get(&e.id).copied().unwrap_or(0), now);
         scores.push(r.score);
         if r.reused_count > 0 {
@@ -69,7 +71,7 @@ pub fn build_report(entries: &[Entry], max_age_days: u32, now: OffsetDateTime) -
         }
         report.reports.insert(e.id.clone(), r);
     }
-    for e in entries {
+    for e in entries.iter().filter(|e| !e.is_archived() && e.supports_totp()) {
         if e.totp.is_none() && (!e.url.is_empty() || !e.username.is_empty()) {
             report.without_2fa.push(e.id.clone());
         }
@@ -120,5 +122,31 @@ mod tests {
         assert_eq!(titles(&report.without_2fa), ["a", "c"]);
         assert_eq!(report.issue_count, 4);
         assert_eq!(report.rated, 4);
+    }
+
+    #[test]
+    fn archived_and_templated_entries() {
+        let mut entries = vec![
+            Entry { password: "Shared-Passw0rd-123!".into(), url: "a.com".into(), ..Entry::new("a") },
+            Entry { password: "Shared-Passw0rd-123!".into(), ..Entry::new("b") },
+            Entry { password: "hunter2".into(), username: "x".into(), ..Entry::new("c") },
+            Entry {
+                password: "Wifi-Passphrase-Long-Enough-42".into(),
+                username: "x".into(),
+                template: "wifi".into(),
+                ..Entry::new("wifi")
+            },
+        ];
+        entries[1].archived_at = "2026-01-01T00:00:00+00:00".into();
+        entries[2].archived_at = "2026-01-01T00:00:00+00:00".into();
+        let report = build_report(&entries, 365, OffsetDateTime::now_utc());
+        // b is archived, so a's password is no longer reused; c is archived, so nothing is weak.
+        assert!(report.reused.is_empty());
+        assert!(report.weak.is_empty());
+        assert_eq!(report.rated, 2);
+        // Wi-Fi networks can't have 2FA.
+        assert_eq!(report.without_2fa, [entries[0].id.clone()]);
+        assert!(!report.reports.contains_key(&entries[2].id));
+        assert_eq!(reuse_counts(&entries).get(&entries[0].id), Some(&0));
     }
 }

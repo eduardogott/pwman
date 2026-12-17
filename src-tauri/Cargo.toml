@@ -5,6 +5,8 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
+license.workspace = true
+repository.workspace = true
 default-run = "pwman"
 
 [build-dependencies]
@@ -19,6 +21,7 @@ tauri-plugin-single-instance = "=2.5.5"
 tauri-plugin-window-state = "=2.5.1"
 arboard = "=3.7.0"
 image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg", "bmp", "gif", "webp"] }
+qrcode = { version = "=0.15.0", default-features = false, features = ["std"] }
 rqrr = { version = "=0.11.0", default-features = false }
 serde = { version = "=1.0.228", features = ["derive"] }
 serde_json = "=1.0.154"

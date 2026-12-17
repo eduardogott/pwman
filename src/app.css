@@ -486,3 +486,33 @@ kbd {
   font-weight: 700;
   font-size: 15px;
 }
+
+/* ------------------------------------------------------------------ printing
+   Only the emergency sheet (components/PrintSheet.svelte) is ever printed. */
+@media print {
+  @page {
+    size: A4;
+    margin: 14mm 16mm;
+  }
+
+  html,
+  body,
+  #app {
+    height: auto;
+    overflow: visible;
+    background: #fff !important;
+  }
+
+  #app > :not(.print-sheet) {
+    display: none !important;
+  }
+
+  #app > .print-sheet {
+    display: block !important;
+  }
+
+  * {
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+}

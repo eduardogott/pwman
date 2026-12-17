@@ -97,7 +97,7 @@ pub fn normalize_tags<S: AsRef<str>>(tags: &[S]) -> Vec<String> {
     for raw in tags {
         for piece in raw.as_ref().split([',', ';']) {
             let tag = piece.split_whitespace().collect::<Vec<_>>().join(" ");
-            let tag = tag.trim_start_matches('#').trim().to_string();
+            let tag = tag.trim_start_matches(|c: char| c == '#' || c.is_whitespace()).trim_end().to_string();
             if !tag.is_empty() && !out.iter().any(|t| fold(t) == fold(&tag)) {
                 out.push(tag);
             }
@@ -202,9 +202,42 @@ pub struct Entry {
     pub updated_at: String,
     pub password_changed_at: String,
     pub password_history: Vec<PasswordHistoryItem>,
+    /// Entry type ("" = login, otherwise e.g. `card`, `wifi`, `note`); see [`TEMPLATES`].
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub template: String,
+    /// When the entry was archived ("" = active). Entries are archived, never deleted.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub archived_at: String,
     /// Keys written by newer versions, preserved untouched.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
+}
+
+/// Entry types the UI knows. Unknown ids from newer versions are kept as they are.
+pub const TEMPLATES: &[&str] = &["login", "card", "wifi", "note", "identity", "bank", "server", "license"];
+
+/// Entry types that can't have a 2FA code (not listed as "without 2FA" in the report).
+const NO_TOTP_TEMPLATES: &[&str] = &["card", "wifi", "note", "identity", "license"];
+
+/// Clean an entry type id: lower-case `a-z`, `0-9`, `-`, at most 24 characters; "login" becomes "".
+pub fn normalize_template(id: &str) -> String {
+    let clean: String = id
+        .trim()
+        .to_lowercase()
+        .chars()
+        .map(|c| if c == '_' || c == ' ' { '-' } else { c })
+        .filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '-')
+        .take(24)
+        .collect();
+    match clean.as_str() {
+        "login" | "password" | "logins" => String::new(),
+        "secure-note" | "securenote" | "notes" => "note".into(),
+        "credit-card" | "creditcard" | "payment-card" | "cards" => "card".into(),
+        "wi-fi" | "wireless" | "wireless-router" => "wifi".into(),
+        "bank-account" | "bankaccount" => "bank".into(),
+        "software-license" | "softwarelicense" => "license".into(),
+        _ => clean,
+    }
 }
 
 impl Default for Entry {
@@ -226,6 +259,8 @@ impl Default for Entry {
             updated_at: now.clone(),
             password_changed_at: now,
             password_history: Vec::new(),
+            template: String::new(),
+            archived_at: String::new(),
             extra: Map::new(),
         }
     }
@@ -243,6 +278,8 @@ impl Entry {
         }
         self.folder = normalize_folder(&self.folder);
         self.tags = normalize_tags(&self.tags);
+        self.template = normalize_template(&self.template);
+        self.archived_at = self.archived_at.trim().to_string();
         if self.password_history.len() > PASSWORD_HISTORY_LIMIT {
             self.password_history.truncate(PASSWORD_HISTORY_LIMIT);
         }
@@ -265,6 +302,15 @@ impl Entry {
 
     pub fn touch(&mut self) {
         self.updated_at = now_iso();
+    }
+
+    pub fn is_archived(&self) -> bool {
+        !self.archived_at.is_empty()
+    }
+
+    /// Whether this kind of entry can have a 2FA code (logins, bank accounts, servers...).
+    pub fn supports_totp(&self) -> bool {
+        !NO_TOTP_TEMPLATES.contains(&self.template.as_str())
     }
 
     pub fn password_age_days(&self, now: OffsetDateTime) -> Option<i64> {
@@ -318,6 +364,12 @@ pub struct VaultSettings {
     /// Windows: hide the window from screenshots and screen sharing.
     pub screen_capture_protection: bool,
     pub backup_count: u32,
+    /// Remind to save a backup copy (e.g. to a USB stick) after this many days; 0 = never.
+    pub backup_reminder_days: u32,
+    /// When "Save encrypted backup copy" last succeeded ("" = never).
+    pub last_backup_copy: String,
+    /// "Remind me later": no reminder before this time.
+    pub backup_reminder_snoozed_until: String,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -332,6 +384,9 @@ impl Default for VaultSettings {
             password_max_age_days: 365,
             screen_capture_protection: false,
             backup_count: 10,
+            backup_reminder_days: 30,
+            last_backup_copy: String::new(),
+            backup_reminder_snoozed_until: String::new(),
             extra: Map::new(),
         }
     }
@@ -344,6 +399,7 @@ impl VaultSettings {
         self.clipboard_clear_seconds = self.clipboard_clear_seconds.min(3600);
         self.password_max_age_days = self.password_max_age_days.min(10 * 365);
         self.backup_count = self.backup_count.min(100);
+        self.backup_reminder_days = self.backup_reminder_days.min(10 * 365);
     }
 }
 
@@ -359,6 +415,8 @@ mod tests {
         assert!(in_folder("a/b", "a") && in_folder("a", "a") && !in_folder("ab", "a"));
         assert_eq!(normalize_tags(&["#Work", "work", " two  words ", "x;y"]), ["Work", "two words", "x", "y"]);
         assert_eq!(parse_tags("work, email"), ["work", "email"]);
+        // Found by fuzzing: "# #x" left a "#" behind, so cleaning twice gave a different tag.
+        assert_eq!(parse_tags("# #x"), ["x"]);
     }
 
     #[test]
@@ -399,6 +457,31 @@ mod tests {
         assert_eq!(s.auto_lock_minutes, 9);
         assert_eq!(s.backup_count, 10);
         assert_eq!(serde_json::to_value(&s).unwrap()["new_thing"], true);
+    }
+
+    #[test]
+    fn templates() {
+        assert_eq!(normalize_template("Login"), "");
+        assert_eq!(normalize_template(" Credit Card "), "card");
+        assert_eq!(normalize_template("Wi-Fi"), "wifi");
+        assert_eq!(normalize_template("secure_note"), "note");
+        assert_eq!(normalize_template("Bank Account"), "bank");
+        assert_eq!(normalize_template("future-type!"), "future-type");
+        assert_eq!(normalize_template(&"x".repeat(100)).len(), 24);
+        for t in TEMPLATES {
+            let n = normalize_template(t);
+            assert_eq!(normalize_template(&n), n);
+        }
+        let mut e: Entry =
+            serde_json::from_str(r#"{"title":"t","template":"WiFi","archived_at":" 2026-01-01 "}"#).unwrap();
+        e.normalize();
+        assert_eq!(e.template, "wifi");
+        assert!(e.is_archived() && !e.supports_totp());
+        assert_eq!(e.archived_at, "2026-01-01");
+        // Logins don't store the template or archive keys at all.
+        let v = serde_json::to_value(Entry::new("x")).unwrap();
+        assert!(v.get("template").is_none() && v.get("archived_at").is_none());
+        assert!(Entry::new("x").supports_totp());
     }
 
     #[test]

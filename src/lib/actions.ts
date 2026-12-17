@@ -21,6 +21,7 @@ import RecoveryKeyDialog from "../dialogs/RecoveryKeyDialog.svelte";
 import SecurityReportDialog from "../dialogs/SecurityReportDialog.svelte";
 import SettingsDialog from "../dialogs/SettingsDialog.svelte";
 import ShortcutsDialog from "../dialogs/ShortcutsDialog.svelte";
+import WifiQrDialog from "../dialogs/WifiQrDialog.svelte";
 
 /** Run an action and show any error as a toast. */
 async function guard<T>(fn: () => Promise<T>): Promise<T | undefined> {
@@ -107,9 +108,11 @@ export async function quit() {
 
 // ------------------------------------------------------------------ entries
 
-export async function newEntry() {
+/** New entry of a type ("" = login). Defaults to the type shown in the sidebar, if any. */
+export async function newEntry(template?: string) {
   if (!ui.unlocked) return;
-  const id = await ui.open<string>(EntryEditor, { id: null, folder: ui.currentFolder });
+  const type = template ?? (ui.filter.kind === "type" ? ui.filter.id : "");
+  const id = await ui.open<string>(EntryEditor, { id: null, folder: ui.currentFolder, template: type });
   if (id) {
     // Make sure the new entry is visible.
     if (!ui.visibleEntries.some((e) => e.id === id)) {
@@ -125,25 +128,56 @@ export async function editEntry(id = ui.selectedId) {
   await ui.open<string>(EntryEditor, { id, folder: "" });
 }
 
-export async function deleteEntry(id = ui.selectedId) {
+/** Select the entry that took the place of one that left the current list. */
+function selectNeighbor(idx: number) {
+  const next = ui.visibleEntries;
+  ui.selectedId = next[Math.min(idx, next.length - 1)]?.id ?? null;
+}
+
+/** Nothing is ever deleted: entries go to the archive and can be restored from there. */
+export async function archiveEntry(id = ui.selectedId) {
   const entry = ui.view?.entries.find((e) => e.id === id);
   if (!entry) return;
-  const ok = await confirm(
-    "Delete entry",
-    `Delete “${entry.title}”? This cannot be undone (older encrypted backups still contain it).`,
-    "Delete",
-    true,
-  );
-  if (!ok) return;
-  const list = ui.visibleEntries;
-  const idx = list.findIndex((e) => e.id === entry.id);
-  const view = await guard(() => api.deleteEntry(entry.id));
-  if (view) {
-    ui.setView(view);
-    const next = ui.visibleEntries;
-    ui.selectedId = next[Math.min(idx, next.length - 1)]?.id ?? null;
-    ui.toast(`Deleted “${entry.title}”.`);
-  }
+  if (entry.archived) return restoreEntry(entry.id);
+  const idx = ui.visibleEntries.findIndex((e) => e.id === entry.id);
+  const view = await guard(() => api.archiveEntries([entry.id]));
+  if (!view) return;
+  ui.setView(view);
+  if (ui.selectedId === entry.id) selectNeighbor(idx);
+  ui.toast(`Archived “${entry.title}”.`, "info", {
+    label: "Undo",
+    run: async () => {
+      const back = await guard(() => api.restoreEntries([entry.id]));
+      if (back) {
+        ui.setView(back);
+        if (ui.visibleEntries.some((e) => e.id === entry.id)) ui.selectedId = entry.id;
+      }
+    },
+  });
+}
+
+export async function restoreEntry(id = ui.selectedId) {
+  const entry = ui.view?.entries.find((e) => e.id === id);
+  if (!entry?.archived) return;
+  const idx = ui.visibleEntries.findIndex((e) => e.id === entry.id);
+  const view = await guard(() => api.restoreEntries([entry.id]));
+  if (!view) return;
+  ui.setView(view);
+  if (ui.selectedId === entry.id) selectNeighbor(idx);
+  ui.toast(`Restored “${entry.title}”.`, "info", {
+    label: "Show",
+    run: () => {
+      ui.search = "";
+      ui.filter = { kind: "all" };
+      ui.selectedId = entry.id;
+    },
+  });
+}
+
+export function showArchive() {
+  if (!ui.unlocked) return;
+  ui.filter = { kind: "archived" };
+  ui.selectedId = null;
 }
 
 export async function toggleFavorite(id = ui.selectedId) {
@@ -192,6 +226,23 @@ export async function largeType(id = ui.selectedId) {
   if (!entry.has_password) return ui.toast("This entry has no password.");
   const value = await guard(() => api.reveal(entry.id, { kind: "password" }));
   if (value !== undefined) await ui.open(LargeTypeDialog, { value, title: entry.title });
+}
+
+/** Large type for a custom field (hidden ones too: a PIN, a card number, a license key). */
+export async function largeTypeField(id: string, index: number, name: string) {
+  const entry = ui.view?.entries.find((e) => e.id === id);
+  if (!entry) return;
+  const value = await guard(() => api.reveal(entry.id, { kind: "field", index }));
+  if (value === undefined) return;
+  if (!value) return ui.toast(`“${name}” is empty.`);
+  await ui.open(LargeTypeDialog, { value, title: `${entry.title} · ${name}` });
+}
+
+export async function wifiQr(id = ui.selectedId) {
+  const entry = ui.view?.entries.find((e) => e.id === id);
+  if (!entry) return;
+  const qr = await guard(() => api.wifiQr(entry.id));
+  if (qr) await ui.open(WifiQrDialog, { qr, title: entry.title });
 }
 
 export async function showHistory(id = ui.selectedId) {
@@ -308,8 +359,34 @@ export async function exportCsv() {
 
 export async function backupCopy() {
   if (!ui.unlocked) return;
-  const msg = await guard(() => api.backupCopy());
-  if (msg) ui.toast(msg);
+  const done = await guard(() => api.backupCopy());
+  if (done) {
+    ui.setView(done.view);
+    ui.toast(done.message);
+  }
+}
+
+export async function snoozeBackupReminder() {
+  const view = await guard(() => api.snoozeBackupReminder());
+  if (view) {
+    ui.setView(view);
+    ui.toast("OK - you'll be reminded again in a week.");
+  }
+}
+
+/**
+ * Print the emergency sheet: where the vault is, how to recover it, and a box for the
+ * recovery key (filled in only when called right after the key was shown).
+ */
+export async function printEmergencySheet(recoveryKey: string | null = null) {
+  if (!ui.unlocked && !recoveryKey) return;
+  ui.printSheet = { recoveryKey };
+  // The sheet is only visible when printing (see PrintSheet.svelte). Remove it, and the
+  // recovery key with it, once the print dialog closes (or when the vault locks).
+  window.addEventListener("afterprint", () => (ui.printSheet = null), { once: true });
+  // Let Svelte render the sheet, then open the system print dialog (which can also save a PDF).
+  await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  window.print();
 }
 
 export async function openBackupsFolder() {

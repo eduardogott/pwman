@@ -8,8 +8,10 @@ use std::path::Path;
 use serde::Serialize;
 use time::OffsetDateTime;
 
-use crate::models::{CustomField, Entry, format_iso, normalize_folder, now_iso, parse_iso, parse_tags};
-use crate::totp;
+use crate::models::{
+    CustomField, Entry, TEMPLATES, format_iso, normalize_folder, normalize_template, now_iso, parse_iso, parse_tags,
+};
+use crate::{templates, totp};
 
 const COLUMN_ALIASES: &[(&str, &[&str])] = &[
     ("title", &["title", "name", "account", "website name", "item name", "entry"]),
@@ -57,6 +59,8 @@ const COLUMN_ALIASES: &[(&str, &[&str])] = &[
     ("folder", &["folder", "group", "grouping", "category", "path", "folder name", "vault"]),
     ("tags", &["tags", "tag", "labels", "keywords"]),
     ("fields", &["fields", "custom fields", "custom_fields", "extra fields"]),
+    ("type", &["type", "item type", "entry type", "kind"]),
+    ("archived", &["archived", "archived_at", "archived at"]),
 ];
 
 /// Custom fields whose name looks like one of these are imported as hidden values.
@@ -76,7 +80,7 @@ const SECRET_FIELD_WORDS: &[&str] = &[
     "recovery",
 ];
 
-pub const EXPORT_COLUMNS: [&str; 12] = [
+pub const EXPORT_COLUMNS: [&str; 14] = [
     "title",
     "username",
     "password",
@@ -89,6 +93,8 @@ pub const EXPORT_COLUMNS: [&str; 12] = [
     "fields",
     "created",
     "password_changed",
+    "type",
+    "archived",
 ];
 
 #[derive(Debug, Default, Serialize)]
@@ -134,18 +140,35 @@ fn title_from_url(url: &str) -> String {
     host.strip_prefix("www.").map(str::to_string).unwrap_or(host)
 }
 
-/// Bitwarden-style custom fields: one `name: value` per line.
-fn parse_fields(text: &str) -> Vec<CustomField> {
+/// Bitwarden-style custom fields: one `name: value` per line. A field is hidden if the
+/// entry type says so (a card's "Card number") or its name sounds secret ("PIN").
+fn parse_fields(text: &str, template: &str) -> Vec<CustomField> {
     text.lines()
         .filter(|l| !l.trim().is_empty())
         .map(|line| {
             let (name, value) = line.split_once(':').unwrap_or(("Field", line));
             let name = if name.trim().is_empty() { "Field" } else { name.trim() };
             let lowered = name.to_lowercase();
-            let hidden = SECRET_FIELD_WORDS.iter().any(|w| lowered.contains(w));
+            let hidden =
+                templates::is_hidden_field(template, name) || SECRET_FIELD_WORDS.iter().any(|w| lowered.contains(w));
             CustomField::new(name, value.trim(), hidden)
         })
         .collect()
+}
+
+/// Entry type from another program's "type" column; types PwMan doesn't know become logins.
+fn import_template(value: &str) -> String {
+    let id = normalize_template(value);
+    if TEMPLATES.contains(&id.as_str()) { id } else { String::new() }
+}
+
+/// "archived" column: a timestamp, or any yes-like value.
+fn parse_archived(value: &str) -> String {
+    let value = value.trim();
+    if value.is_empty() || ["0", "false", "no", "n"].contains(&value.to_lowercase().as_str()) {
+        return String::new();
+    }
+    parse_time(value).unwrap_or_else(now_iso)
 }
 
 /// KeePass(XC) exports start every group with the root group's name ("Root/Work").
@@ -226,11 +249,20 @@ pub fn parse_csv_text(text: &str) -> Result<ImportResult, String> {
         let password = cell(row, "password");
         let username = cell(row, "username");
         let url = cell(row, "url");
-        if password.is_empty() && username.is_empty() && url.is_empty() {
-            result.skipped += 1;
-            continue;
-        }
+        let notes = cell(row, "notes");
+        let fields_text = cell(row, "fields");
         let mut title = cell(row, "title");
+        let mut template = import_template(&cell(row, "type"));
+        if password.is_empty() && username.is_empty() && url.is_empty() {
+            // Nothing to log in with: keep it only if it holds something (a note, card details...).
+            if title.is_empty() || (notes.is_empty() && fields_text.is_empty()) {
+                result.skipped += 1;
+                continue;
+            }
+            if template.is_empty() {
+                template = "note".into();
+            }
+        }
         if title.is_empty() {
             title = title_from_url(&url);
         }
@@ -246,13 +278,15 @@ pub fn parse_csv_text(text: &str) -> Result<ImportResult, String> {
             username,
             password,
             url,
-            notes: cell(row, "notes"),
+            notes,
             favorite: ["1", "true", "yes", "x", "*"].contains(&cell(row, "favorite").to_lowercase().as_str()),
             created_at: created,
             password_changed_at: changed,
             folder: normalize_folder(&cell(row, "folder")),
             tags: parse_tags(&cell(row, "tags")),
-            fields: parse_fields(&cell(row, "fields")),
+            fields: parse_fields(&fields_text, &template),
+            archived_at: parse_archived(&cell(row, "archived")),
+            template,
             ..Entry::new(title)
         };
         let secret = cell(row, "totp");
@@ -308,6 +342,8 @@ pub fn export_csv_text(entries: &[Entry]) -> String {
                 &fields.join("\n"),
                 &e.created_at,
                 &e.password_changed_at,
+                &e.template,
+                &e.archived_at,
             ])
             .expect("in-memory write");
     }
@@ -429,6 +465,33 @@ mod tests {
         assert_eq!(again[0].tags, ["money", "cards"]);
         let fields: Vec<(&str, &str)> = again[0].fields.iter().map(|f| (f.name.as_str(), f.value.as_str())).collect();
         assert_eq!(fields, [("PIN", "4321"), ("Branch", "Downtown")]);
+    }
+
+    const BITWARDEN_TYPES: &str = "folder,favorite,type,name,notes,fields,reprompt,login_uri,login_username,login_password,login_totp\n\
+        ,,note,Safe,Combination 12-34-56,,0,,,,\n\
+        ,,card,Visa,,\"Card number: 4111 1111 1111 1111\nExpiry date: 12/29\",0,,,,\n\
+        ,,sshkey,Deploy key,key text,,0,,,,\n\
+        ,,login,Empty,,,0,,,,\n";
+
+    #[test]
+    fn entry_types_and_archive() {
+        let res = parse_csv_text(BITWARDEN_TYPES).unwrap();
+        let got: Vec<(&str, &str)> = res.entries.iter().map(|e| (e.title.as_str(), e.template.as_str())).collect();
+        // Unknown types become notes or logins; rows with nothing in them are skipped.
+        assert_eq!(got, [("Safe", "note"), ("Visa", "card"), ("Deploy key", "note")]);
+        assert_eq!(res.skipped, 1);
+        let card = &res.entries[1];
+        assert!(card.fields[0].hidden, "a card number is hidden");
+        assert!(!card.fields[1].hidden);
+
+        let mut entries = res.entries;
+        entries[0].archived_at = "2026-03-04T05:06:07Z".into();
+        let again = parse_csv_text(&export_csv_text(&entries)).unwrap().entries;
+        assert_eq!(again[0].archived_at, "2026-03-04T05:06:07Z");
+        assert_eq!(again[1].template, "card");
+        assert!(!again[1].is_archived());
+        assert_eq!(parse_archived("yes").len(), now_iso().len());
+        assert_eq!(parse_archived("false"), "");
     }
 
     #[test]

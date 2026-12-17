@@ -8,6 +8,7 @@ pub mod csv_io;
 pub mod generator;
 pub mod models;
 pub mod strength;
+pub mod templates;
 pub mod totp;
 pub mod vault;
 

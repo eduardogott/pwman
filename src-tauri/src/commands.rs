@@ -9,10 +9,10 @@ use std::time::Duration;
 use pwman_core::config;
 use pwman_core::crypto::KdfParams;
 use pwman_core::generator::{self, GeneratorOptions, PassphraseOptions};
-use pwman_core::models::{CustomField, Entry, now_iso};
+use pwman_core::models::{CustomField, Entry, format_iso, normalize_template, now_iso};
 use pwman_core::strength::{self, Context, StrengthReport};
 use pwman_core::vault::FILE_SUFFIX;
-use pwman_core::{Vault, VaultError, csv_io, totp};
+use pwman_core::{Vault, VaultError, csv_io, templates, totp};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_dialog::{DialogExt, FileDialogBuilder};
@@ -178,6 +178,7 @@ pub struct AppInfo {
     pub data_dir: String,
     pub self_test: bool,
     pub generator: GeneratorSettings,
+    pub templates: &'static [templates::Template],
 }
 
 fn stem(path: &Path) -> String {
@@ -214,6 +215,7 @@ fn app_info_from(state: &AppState) -> AppInfo {
             password: inner.config.generator.clone(),
             passphrase: inner.config.passphrase.clone(),
         },
+        templates: templates::TEMPLATES,
     }
 }
 
@@ -593,6 +595,7 @@ pub fn save_entry(state: State<'_, AppState>, edit: EntryEdit) -> CmdResult<Save
         })
         .collect();
     let password = Zeroizing::new(std::mem::take(&mut edit.password));
+    let template = normalize_template(&edit.template);
     with_vault(&state, |vault| {
         let existing_totp = edit.id.as_deref().and_then(|id| vault.get(id)).and_then(|e| e.totp.clone());
         let totp_cfg = if totp_text.is_empty() {
@@ -616,6 +619,7 @@ pub fn save_entry(state: State<'_, AppState>, edit: EntryEdit) -> CmdResult<Save
                 e.tags = edit.tags.clone();
                 e.fields = fields;
                 e.totp = totp_cfg;
+                e.template = template;
                 e.normalize();
                 e.touch();
                 id.to_string()
@@ -631,6 +635,7 @@ pub fn save_entry(state: State<'_, AppState>, edit: EntryEdit) -> CmdResult<Save
                     tags: edit.tags.clone(),
                     fields,
                     totp: totp_cfg,
+                    template,
                     ..Entry::new(title)
                 };
                 let id = e.id.clone();
@@ -643,12 +648,48 @@ pub fn save_entry(state: State<'_, AppState>, edit: EntryEdit) -> CmdResult<Save
     })
 }
 
+/// Entries are never deleted, only archived (and can be restored at any time).
 #[tauri::command(async)]
-pub fn delete_entry(state: State<'_, AppState>, id: String) -> CmdResult<VaultView> {
+pub fn archive_entries(state: State<'_, AppState>, ids: Vec<String>) -> CmdResult<VaultView> {
     mutate(&state, |vault| {
-        let mut removed = vault.remove(&id).ok_or("That entry no longer exists.")?;
-        removed.wipe();
+        for id in &ids {
+            if !vault.archive(id) {
+                return Err("That entry no longer exists.".into());
+            }
+        }
         Ok(())
+    })
+}
+
+#[tauri::command(async)]
+pub fn restore_entries(state: State<'_, AppState>, ids: Vec<String>) -> CmdResult<VaultView> {
+    mutate(&state, |vault| {
+        for id in &ids {
+            if !vault.restore(id) {
+                return Err("That entry no longer exists.".into());
+            }
+        }
+        Ok(())
+    })
+}
+
+/// A QR code that joins the Wi-Fi network stored in a Wi-Fi entry.
+#[tauri::command(async)]
+pub fn wifi_qr(state: State<'_, AppState>, id: String) -> CmdResult<qr::QrMatrix> {
+    state.touch();
+    with_vault(&state, |vault| {
+        let e = entry(vault, &id)?;
+        let field = |name: &str| -> String {
+            e.fields
+                .iter()
+                .find(|f| f.name.eq_ignore_ascii_case(name))
+                .map(|f| f.value.trim().to_string())
+                .unwrap_or_default()
+        };
+        let ssid = Some(field("Network name")).filter(|s| !s.is_empty()).unwrap_or_else(|| e.title.trim().to_string());
+        let hidden = field("Hidden network").eq_ignore_ascii_case("yes");
+        let text = Zeroizing::new(qr::wifi_join_text(&ssid, &e.password, &field("Security"), hidden));
+        qr::encode(&text).map_err(Into::into)
     })
 }
 
@@ -739,8 +780,7 @@ pub fn rate_password(
     let inner = state.lock();
     let (reused, max_age) = match inner.vault.as_ref() {
         Some(v) => (
-            v.entries
-                .iter()
+            v.active_entries()
                 .filter(|e| Some(&e.id) != entry_id.as_ref() && !password.is_empty() && *e.password == **password)
                 .count(),
             v.settings.password_max_age_days,
@@ -882,7 +922,10 @@ pub fn update_settings(app: AppHandle, settings: pwman_core::VaultSettings) -> C
     let state = app.state::<AppState>();
     let view = mutate(&state, |vault| {
         let mut settings = settings;
+        // Kept by PwMan itself, not edited in the settings dialog.
         settings.extra = vault.settings.extra.clone();
+        settings.last_backup_copy = vault.settings.last_backup_copy.clone();
+        settings.backup_reminder_snoozed_until = vault.settings.backup_reminder_snoozed_until.clone();
         settings.sanitize();
         vault.settings = settings;
         Ok(())
@@ -1017,8 +1060,24 @@ pub fn export_csv(app: AppHandle, password: String) -> CmdResult<Option<String>>
     Ok(Some(format!("Exported {count} {} to {}.", if count == 1 { "entry" } else { "entries" }, path.display())))
 }
 
+#[derive(Serialize)]
+pub struct BackupDone {
+    pub message: String,
+    pub view: VaultView,
+}
+
+/// "Remind me later" on the backup reminder: ask again in a week.
 #[tauri::command(async)]
-pub fn backup_copy(app: AppHandle) -> CmdResult<Option<String>> {
+pub fn snooze_backup_reminder(state: State<'_, AppState>) -> CmdResult<VaultView> {
+    mutate(&state, |vault| {
+        let until = time::OffsetDateTime::now_utc() + time::Duration::days(7);
+        vault.settings.backup_reminder_snoozed_until = format_iso(until);
+        Ok(())
+    })
+}
+
+#[tauri::command(async)]
+pub fn backup_copy(app: AppHandle) -> CmdResult<Option<BackupDone>> {
     let state = app.state::<AppState>();
     let name = with_vault(&state, |vault| Ok(stem(vault.path())))?;
     let Some(path) = picked(
@@ -1032,8 +1091,18 @@ pub fn backup_copy(app: AppHandle) -> CmdResult<Option<String>> {
         return Ok(None);
     };
     let path = with_extension(path, FILE_SUFFIX);
-    with_vault(&state, |vault| vault.save_copy(&path).map_err(|e| CmdError::from(format!("Backup failed: {e}"))))?;
-    Ok(Some("Encrypted backup saved. It opens with your master password or recovery key.".into()))
+    let view = with_vault(&state, |vault| {
+        vault.save_copy(&path).map_err(|e| CmdError::from(format!("Backup failed: {e}")))?;
+        vault.settings.last_backup_copy = now_iso();
+        vault.settings.backup_reminder_snoozed_until.clear();
+        // The copy itself is safe; failing to record the date only means an early reminder.
+        let _ = vault.save();
+        Ok(dto::vault_view(vault))
+    })?;
+    Ok(Some(BackupDone {
+        message: "Encrypted backup saved. It opens with your master password or recovery key.".into(),
+        view,
+    }))
 }
 
 #[tauri::command(async)]

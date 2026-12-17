@@ -14,6 +14,7 @@
     if (a.kind !== b.kind) return false;
     if (a.kind === "folder" && b.kind === "folder") return a.path === b.path;
     if (a.kind === "tag" && b.kind === "tag") return a.name === b.name;
+    if (a.kind === "type" && b.kind === "type") return a.id === b.id;
     return true;
   }
 
@@ -55,6 +56,14 @@
     dropTarget = key;
   }
 
+  function dropOnArchive(e: DragEvent) {
+    const id = e.dataTransfer?.getData("application/x-pwman-entry");
+    dropTarget = null;
+    if (!id) return;
+    e.preventDefault();
+    if (!ui.view?.entries.find((x) => x.id === id)?.archived) void A.archiveEntry(id);
+  }
+
   function drop(e: DragEvent, folder: string) {
     const id = e.dataTransfer?.getData("application/x-pwman-entry");
     dropTarget = null;
@@ -69,6 +78,14 @@
     { f: { kind: "favorites" } as Filter, label: "Favorites", icon: "star", count: view.counts.favorites },
     { f: { kind: "totp" } as Filter, label: "2FA codes", icon: "shield", count: view.counts.totp },
   ]);
+
+  /** Entry types in use. Shown only once something other than logins exists. */
+  const types = $derived.by(() => {
+    const used = ui.templates
+      .map((t) => ({ t, count: view.counts.types[t.id] ?? 0 }))
+      .filter((x) => x.count > 0);
+    return used.some((x) => x.t.id !== "") ? used : [];
+  });
 
   const security = $derived([
     { f: { kind: "weak" } as Filter, label: "Weak passwords", icon: "alert", count: view.counts.weak },
@@ -92,6 +109,17 @@
         <Icon name={c.icon} size={17} /><span class="label">{c.label}</span><span class="count">{c.count}</span>
       </button>
     {/each}
+
+    {#if types.length}
+      <h4>Types</h4>
+      {#each types as { t, count } (t.id)}
+        {@const f = { kind: "type", id: t.id } as Filter}
+        <button class="item" class:active={same(ui.filter, f)} onclick={() => select(f)}>
+          <Icon name={t.icon} size={17} /><span class="label">{t.id === "" ? "Logins" : t.label + "s"}</span>
+          <span class="count">{count}</span>
+        </button>
+      {/each}
+    {/if}
 
     <h4>Security</h4>
     {#each security as c (c.label)}
@@ -169,6 +197,20 @@
         </button>
       {/each}
     {/if}
+
+    <div class="spacer"></div>
+    <button
+      class="item archive"
+      class:active={ui.filter.kind === "archived"}
+      class:drop={dropTarget === "\u0000archive"}
+      title="Archived entries are kept forever and can be restored at any time"
+      onclick={() => select({ kind: "archived" })}
+      ondragover={(e) => dragOver(e, "\u0000archive")}
+      ondragleave={() => dropTarget === "\u0000archive" && (dropTarget = null)}
+      ondrop={dropOnArchive}
+    >
+      <Icon name="archive" size={17} /><span class="label">Archive</span><span class="count">{view.counts.archived}</span>
+    </button>
   </nav>
 
   <button class="score" onclick={A.securityReport} title="Open the security report">
@@ -218,9 +260,20 @@
   }
 
   .scroll {
+    display: flex;
     flex: 1;
+    flex-direction: column;
     overflow-y: auto;
-    padding: 4px 8px 12px;
+    padding: 4px 8px 8px;
+  }
+
+  .scroll > :global(*) {
+    flex: none;
+  }
+
+  .scroll > .spacer {
+    flex: 1;
+    min-height: 12px;
   }
 
   h4 {

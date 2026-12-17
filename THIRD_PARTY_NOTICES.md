@@ -1,6 +1,7 @@
 # Third-party notices
 
-PwMan is built with, and its installer contains, the following software, fonts and data.
+PwMan itself is released under the [MIT License](LICENSE). It is built with, and its installer contains,
+the following software, fonts and data.
 
 ## Data and fonts shipped with the app
 
@@ -21,6 +22,7 @@ by [Fontsource](https://fontsource.org/).
 | [RustCrypto](https://github.com/RustCrypto) `aes-gcm`, `argon2`, `hmac`, `sha1`, `sha2` | Encryption, key derivation, 2FA codes | Apache-2.0 OR MIT |
 | [zxcvbn](https://github.com/shssoichiro/zxcvbn-rs) (Rust port) | Password guessability | MIT |
 | [rqrr](https://github.com/WanzenBug/rqrr) | Reading 2FA QR codes | (MIT OR Apache-2.0) AND ISC |
+| [qrcode](https://github.com/kennytm/qrcode-rust) | Wi-Fi join QR codes | MIT OR Apache-2.0 |
 | [image](https://github.com/image-rs/image) | Decoding QR code images | MIT OR Apache-2.0 |
 | [arboard](https://github.com/1Password/arboard) | Clipboard | MIT OR Apache-2.0 |
 | [windows](https://github.com/microsoft/windows-rs) | Screen capture, Win+L detection | MIT OR Apache-2.0 |
@@ -31,7 +33,9 @@ by [Fontsource](https://fontsource.org/).
 
 The full list of Rust crates (including indirect dependencies) and their licenses is in `Cargo.lock`;
 `cargo metadata` prints each crate's license. npm packages used to build the UI are listed in
-`package-lock.json`.
+`package-lock.json`. The fuzz targets in `fuzz/` (not shipped) also use
+[libFuzzer](https://llvm.org/docs/LibFuzzer.html) via `libfuzzer-sys` (MIT OR Apache-2.0, with LLVM's
+Apache-2.0 WITH LLVM-exception).
 
 The [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/) that draws
 the window is part of Windows and is not shipped with PwMan.

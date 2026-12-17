@@ -119,14 +119,51 @@ jobs:
           path: dist-installer/PwMan-Setup-*.exe
           if-no-files-found: error
 
+  fuzz:
+    name: Fuzz the parsers
+    runs-on: ubuntu-latest
+    env:
+      NIGHTLY: nightly-2026-12-01
+    steps:
+      - uses: actions/checkout@v5
+      - name: Nightly toolchain and cargo-fuzz
+        run: |
+          rustup toolchain install "$NIGHTLY" --profile minimal
+          cargo install cargo-fuzz --version 0.13.2 --locked
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: fuzz
+      - name: Build the fuzz targets
+        working-directory: fuzz
+        run: cargo "+$NIGHTLY" fuzz build
+      - name: Run each target for a minute
+        working-directory: fuzz
+        run: |
+          for t in $(cargo "+$NIGHTLY" fuzz list); do
+            echo "::group::$t"
+            mkdir -p "corpus/$t"
+            cargo "+$NIGHTLY" fuzz run "$t" "corpus/$t" "seeds/$t" -- -max_total_time=60 -rss_limit_mb=2048
+            echo "::endgroup::"
+          done
+      - uses: actions/upload-artifact@v5
+        if: failure()
+        with:
+          name: fuzz-failures
+          path: fuzz/artifacts
+
   release:
     name: GitHub release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [linux, windows]
+    needs: [linux, windows, fuzz]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v5
+      - name: Release notes
+        run: |
+          notes="docs/release-notes/${GITHUB_REF_NAME}.md"
+          if [ -f "$notes" ]; then cp "$notes" "$RUNNER_TEMP/notes.md"; else echo "PwMan ${GITHUB_REF_NAME}" > "$RUNNER_TEMP/notes.md"; fi
       - uses: actions/download-artifact@v5
         with:
           path: dist
@@ -134,4 +171,5 @@ jobs:
       - uses: softprops/action-gh-release@v2
         with:
           files: dist/PwMan-Setup-*.exe
+          body_path: ${{ runner.temp }}/notes.md
           generate_release_notes: true

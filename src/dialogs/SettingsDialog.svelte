@@ -1,6 +1,7 @@
 <script lang="ts">
   import { api, errorMessage } from "../lib/api";
-  import { changeMasterPassword, newRecoveryKey, openBackupsFolder } from "../lib/actions";
+  import { backupCopy, changeMasterPassword, newRecoveryKey, openBackupsFolder, printEmergencySheet } from "../lib/actions";
+  import { formatDate } from "../lib/format";
   import type { Theme, VaultSettings } from "../lib/types";
   import { ui } from "../lib/ui.svelte";
   import Icon from "../components/Icon.svelte";
@@ -17,6 +18,7 @@
   const clipOptions = [0, 10, 20, 30, 45, 60, 90, 120];
   const ageOptions = [90, 180, 365, 730];
   const backupOptions = [0, 3, 5, 10, 20, 50];
+  const reminderOptions = [0, 7, 14, 30, 60, 90];
 
   function withCurrent(options: number[], current: number): number[] {
     return options.includes(current) ? options : [...options, current].sort((a, b) => a - b);
@@ -113,6 +115,30 @@
       Before each save, the previous version of the vault is kept (still encrypted).
       <button class="btn link" onclick={openBackupsFolder}>Open backups folder</button>
     </p>
+    <div class="row">
+      <label for="set-reminder">Remind me to save a backup copy</label>
+      <select id="set-reminder" class="input" bind:value={s.backup_reminder_days}>
+        {#each withCurrent(reminderOptions, s.backup_reminder_days) as d (d)}
+          <option value={d}>{d === 0 ? "Never" : d === 7 ? "Every week" : `Every ${d} days`}</option>
+        {/each}
+      </select>
+    </div>
+    <p class="hint">
+      The backups above sit on the same disk as the vault. A copy on a USB stick or another drive survives a broken
+      computer. Last copy: {s.last_backup_copy ? formatDate(s.last_backup_copy) : "never"}.
+      <button class="btn link" onclick={() => then(backupCopy)}>Save backup copy…</button>
+    </p>
+  </section>
+
+  <section>
+    <h3><Icon name="printer" size={16} /> Emergency sheet</h3>
+    <p class="hint">
+      A printed page with where your vault is, how to recover it on another computer, and boxes for your recovery key.
+      Keep it with your important papers.
+    </p>
+    <div class="buttons">
+      <button class="btn" onclick={() => then(() => printEmergencySheet())}><Icon name="printer" size={16} /> Print emergency sheet…</button>
+    </div>
   </section>
 
   <section>

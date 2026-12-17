@@ -19,13 +19,14 @@
       {
         label: "File",
         items: [
-          { label: "New entry", icon: "plus", shortcut: `${MOD}+N`, action: A.newEntry, disabled: !unlocked },
+          { label: "New entry", icon: "plus", shortcut: `${MOD}+N`, action: () => A.newEntry(), disabled: !unlocked },
           { label: "New folder…", icon: "folder-plus", shortcut: `${MOD}+Shift+N`, action: () => A.newFolder(), disabled: !unlocked },
           { separator: true },
           { label: "Import from CSV…", icon: "import", action: A.importCsv, disabled: !unlocked },
           { label: "Export to CSV…", icon: "export", action: A.exportCsv, disabled: !unlocked },
-          { label: "Save encrypted backup copy…", icon: "archive", action: A.backupCopy, disabled: !unlocked },
+          { label: "Save encrypted backup copy…", icon: "export", action: A.backupCopy, disabled: !unlocked },
           { label: "Open backups folder", icon: "folder-open", action: A.openBackupsFolder, disabled: !unlocked },
+          { label: "Print emergency sheet…", icon: "printer", shortcut: `${MOD}+P`, action: () => A.printEmergencySheet(), disabled: !unlocked },
           { separator: true },
           { label: "Create new vault…", icon: "file", action: A.createVault },
           { label: "Open vault…", icon: "folder-open", shortcut: `${MOD}+O`, action: A.openVault },
@@ -48,8 +49,12 @@
           { label: "Favorite", checked: !!sel?.favorite, icon: "star", action: () => A.toggleFavorite(), disabled: noSel },
           { label: "Move to folder…", icon: "move", action: () => sel && A.moveEntries([sel.id]), disabled: noSel },
           { label: "Password history…", icon: "history", action: () => A.showHistory(), disabled: noSel },
+          ...(sel?.template === "wifi" ? [{ label: "Show Wi-Fi QR code…", icon: "qr", action: () => A.wifiQr() }] : []),
           { separator: true },
-          { label: "Delete…", icon: "trash", shortcut: "Del", danger: true, action: () => A.deleteEntry(), disabled: noSel },
+          sel?.archived
+            ? { label: "Restore from archive", icon: "restore", shortcut: "Del", action: () => A.restoreEntry() }
+            : { label: "Archive", icon: "archive", shortcut: "Del", action: () => A.archiveEntry(), disabled: noSel },
+          { label: "Show archive", icon: "archive", action: A.showArchive, disabled: !unlocked },
         ],
       },
       {

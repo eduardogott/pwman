@@ -7,6 +7,7 @@
   import ContextMenu from "./components/ContextMenu.svelte";
   import LockScreen from "./components/LockScreen.svelte";
   import MenuBar from "./components/MenuBar.svelte";
+  import PrintSheet from "./components/PrintSheet.svelte";
   import Toasts from "./components/Toasts.svelte";
   import VaultScreen from "./components/VaultScreen.svelte";
 
@@ -90,7 +91,8 @@
     if (mod && e.shiftKey && k === "n") return run(() => A.newFolder());
     if (mod && e.shiftKey && k === "p") return run(() => A.largeType());
     if (mod && k === "f") return run(A.focusSearch);
-    if (mod && k === "n") return run(A.newEntry);
+    if (mod && k === "n") return run(() => A.newEntry());
+    if (mod && k === "p") return run(() => A.printEmergencySheet());
     if (mod && k === "e") return run(() => A.editEntry());
     if (mod && k === "l") return run(A.lock);
     if (mod && k === ",") return run(A.settings);
@@ -98,7 +100,7 @@
     if (mod && k === "t") return run(() => A.copyTotp());
     if (mod && k === "u") return run(() => A.openWebsite());
     if (mod && k === "c" && !inField && !window.getSelection()?.toString()) return run(() => A.copyPassword());
-    if (e.key === "Delete" && !inField) return run(() => A.deleteEntry());
+    if (e.key === "Delete" && !inField) return run(() => A.archiveEntry());
   }
 
   function oncontextmenu(e: MouseEvent) {
@@ -128,6 +130,7 @@
   </div>
 </div>
 
+{#if ui.printSheet}<PrintSheet sheet={ui.printSheet} />{/if}
 {#each ui.dialogs as d (d.id)}
   <d.component {...d.props} close={(v: unknown) => ui.close(d.id, v)} />
 {/each}
@@ -142,7 +145,9 @@
   }
 
   .content {
+    display: flex;
     flex: 1;
+    flex-direction: column;
     min-height: 0;
   }
 </style>

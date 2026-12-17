@@ -8,6 +8,15 @@
     <div class="toast" class:error={t.kind === "error"} role={t.kind === "error" ? "alert" : "status"}>
       <Icon name={t.kind === "error" ? "alert" : "check"} size={16} />
       <span>{t.message}</span>
+      {#if t.action}
+        {@const action = t.action}
+        <button
+          class="action"
+          onclick={() => {
+            ui.dismissToast(t.id);
+            action.run();
+          }}>{action.label}</button>
+      {/if}
       <button class="close" title="Dismiss" onclick={() => ui.dismissToast(t.id)}><Icon name="x" size={14} /></button>
     </div>
   {/each}
@@ -53,6 +62,21 @@
 
   .toast.error :global(svg) {
     color: #ff9d96;
+  }
+
+  .action {
+    padding: 4px 10px;
+    border: 1px solid rgb(255 255 255 / 28%);
+    border-radius: 6px;
+    background: transparent;
+    color: #f2f3f7;
+    font: inherit;
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  .action:hover {
+    background: rgb(255 255 255 / 12%);
   }
 
   .close {

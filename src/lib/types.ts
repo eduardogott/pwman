@@ -49,6 +49,40 @@ export interface AppInfo {
   data_dir: string;
   self_test: boolean;
   generator: GeneratorSettings;
+  templates: Template[];
+}
+
+export type FieldKind =
+  | "text"
+  | "multiline"
+  | "select"
+  | "card-number"
+  | "expiry"
+  | "pin"
+  | "email"
+  | "phone"
+  | "date";
+
+export interface FieldSpec {
+  name: string;
+  kind: FieldKind;
+  hidden: boolean;
+  placeholder: string;
+  options: string[];
+}
+
+/** An entry type ("" = login). Defined in crates/pwman-core/src/templates.rs. */
+export interface Template {
+  id: string;
+  label: string;
+  icon: string;
+  title_placeholder: string;
+  username: string | null;
+  password: string | null;
+  url: string | null;
+  notes: string;
+  totp: boolean;
+  fields: FieldSpec[];
 }
 
 export interface VaultSettings {
@@ -59,6 +93,9 @@ export interface VaultSettings {
   password_max_age_days: number;
   screen_capture_protection: boolean;
   backup_count: number;
+  backup_reminder_days: number;
+  last_backup_copy: string;
+  backup_reminder_snoozed_until: string;
   [key: string]: unknown;
 }
 
@@ -80,6 +117,9 @@ export interface EntrySummary {
   old: boolean;
   search: string;
   updated_at: string;
+  template: string;
+  archived: boolean;
+  archived_at: string;
 }
 
 export interface FolderInfo {
@@ -103,6 +143,15 @@ export interface Counts {
   reused: number;
   old: number;
   no_folder: number;
+  archived: number;
+  types: Record<string, number>;
+}
+
+export interface BackupStatus {
+  due: boolean;
+  days_since: number | null;
+  last: string;
+  backups_dir: string;
 }
 
 export interface VaultView {
@@ -114,6 +163,7 @@ export interface VaultView {
   counts: Counts;
   settings: VaultSettings;
   overall: number;
+  backup: BackupStatus;
 }
 
 export interface StrengthReport {
@@ -164,6 +214,8 @@ export interface EntryDetail {
   password_changed_at: string;
   history_count: number;
   report: StrengthReport | null;
+  template: string;
+  archived_at: string;
 }
 
 export interface CustomField {
@@ -184,6 +236,7 @@ export interface EntryEdit {
   tags: string[];
   fields: CustomField[];
   totp: string;
+  template: string;
 }
 
 export interface TotpPreview {
@@ -253,6 +306,17 @@ export interface Generated {
   value: string;
   entropy_bits: number;
   report: StrengthReport;
+}
+
+export interface QrMatrix {
+  size: number;
+  /** size * size characters, row by row: "1" = dark. */
+  modules: string;
+}
+
+export interface BackupDone {
+  message: string;
+  view: VaultView;
 }
 
 export interface SaveResult {

@@ -12,7 +12,7 @@
     <Logo size={64} />
     <div>
       <h3>PwMan</h3>
-      <p class="muted">Version {ui.info?.version}</p>
+      <p class="muted">Version {ui.info?.version} · Free and open source (MIT License)</p>
     </div>
   </div>
   <p>
@@ -27,6 +27,7 @@
     </div>
   </div>
   <p class="hint">
+    Copyright (c) 2026 eduardogott. Source code: github.com/eduardogott/pwman.
     Passphrases use the EFF Large Wordlist (CC BY 3.0). Fonts: Inter and JetBrains Mono (SIL Open Font License). Built with
     Rust, Tauri and Svelte.
   </p>

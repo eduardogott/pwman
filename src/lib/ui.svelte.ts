@@ -2,7 +2,7 @@
 
 import type { Component } from "svelte";
 import { api, errorMessage } from "./api";
-import type { AppInfo, EntrySummary, VaultView } from "./types";
+import type { AppInfo, EntrySummary, Template, VaultView } from "./types";
 
 export type Filter =
   | { kind: "all" }
@@ -13,13 +13,40 @@ export type Filter =
   | { kind: "old" }
   | { kind: "nofolder" }
   | { kind: "folder"; path: string }
-  | { kind: "tag"; name: string };
+  | { kind: "tag"; name: string }
+  | { kind: "type"; id: string }
+  | { kind: "archived" };
+
+export interface ToastAction {
+  label: string;
+  run: () => void;
+}
 
 export interface Toast {
   id: number;
   message: string;
   kind: "info" | "error";
+  action?: ToastAction;
 }
+
+/** What the printable emergency sheet shows (see PrintSheet.svelte). */
+export interface PrintSheet {
+  /** Fill in the recovery key (only right after it was shown); otherwise blank boxes. */
+  recoveryKey: string | null;
+}
+
+const LOGIN_TEMPLATE: Template = {
+  id: "",
+  label: "Login",
+  icon: "key",
+  title_placeholder: "",
+  username: "Username",
+  password: "Password",
+  url: "Website",
+  notes: "Notes",
+  totp: true,
+  fields: [],
+};
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type AnyComponent = Component<any>;
@@ -46,6 +73,17 @@ class Ui {
   /** Bumped whenever entry details may have changed (forces the detail pane to reload). */
   revision = $state(0);
   collapsed = $state<Record<string, boolean>>({});
+  /** Set while the emergency sheet is being printed. */
+  printSheet = $state<PrintSheet | null>(null);
+
+  get templates(): Template[] {
+    return this.info?.templates ?? [LOGIN_TEMPLATE];
+  }
+
+  /** The entry type for an id; unknown ids (from newer versions) show as logins. */
+  template(id: string | null | undefined): Template {
+    return this.templates.find((t) => t.id === (id ?? "")) ?? this.templates[0] ?? LOGIN_TEMPLATE;
+  }
 
   get unlocked(): boolean {
     return this.view !== null;
@@ -61,7 +99,11 @@ class Ui {
     if (!view) return [];
     const f = this.filter;
     let list = view.entries.filter((e) => {
+      // The archive is a separate view: archived entries show up nowhere else.
+      if (e.archived !== (f.kind === "archived")) return false;
       switch (f.kind) {
+        case "archived": return true;
+        case "type": return e.template === f.id;
         case "all": return true;
         case "favorites": return e.favorite;
         case "totp": return e.has_totp;
@@ -75,7 +117,8 @@ class Ui {
     });
     const terms = this.search.toLowerCase().split(/\s+/).filter(Boolean);
     if (terms.length) list = list.filter((e) => terms.every((t) => e.search.includes(t)));
-    // Favorites first, then by title.
+    // Archive: most recently archived first. Elsewhere: favorites first, then by title.
+    if (f.kind === "archived") return [...list].sort((a, b) => b.archived_at.localeCompare(a.archived_at));
     return [...list].sort((a, b) => Number(b.favorite) - Number(a.favorite));
   }
 
@@ -99,6 +142,7 @@ class Ui {
     const f = this.filter;
     if (f.kind === "folder" && !view.folders.some((x) => x.path === f.path)) this.filter = { kind: "all" };
     if (f.kind === "tag" && !view.tags.some((t) => t.name.toLowerCase() === f.name.toLowerCase())) this.filter = { kind: "all" };
+    if (f.kind === "type" && !view.counts.types[f.id]) this.filter = { kind: "all" };
     if (this.selectedId && !view.entries.some((e) => e.id === this.selectedId)) this.selectedId = null;
   }
 
@@ -106,10 +150,10 @@ class Ui {
     this.info = await api.appInfo();
   }
 
-  toast(message: string, kind: Toast["kind"] = "info") {
+  toast(message: string, kind: Toast["kind"] = "info", action?: ToastAction) {
     const id = nextId++;
-    this.toasts = [...this.toasts.slice(-2), { id, message, kind }];
-    setTimeout(() => this.dismissToast(id), kind === "error" ? 7000 : 3500);
+    this.toasts = [...this.toasts.slice(-2), { id, message, kind, action }];
+    setTimeout(() => this.dismissToast(id), kind === "error" ? 7000 : action ? 8000 : 3500);
   }
 
   dismissToast(id: number) {
@@ -142,6 +186,7 @@ class Ui {
   /** Called when the backend locked the vault (or the user locked it). */
   onLocked(reason: string | null) {
     this.closeAllDialogs();
+    this.printSheet = null;
     this.setView(null);
     this.search = "";
     this.filter = { kind: "all" };

@@ -1,7 +1,7 @@
 <script lang="ts">
   import { tick } from "svelte";
   import * as A from "../lib/actions";
-  import { avatarColor, avatarLetter, MOD, strengthVar } from "../lib/format";
+  import { avatarColor, avatarLetter, MOD, relativeDate, strengthVar } from "../lib/format";
   import { contextMenu } from "../lib/menu.svelte";
   import type { EntrySummary } from "../lib/types";
   import { ui } from "../lib/ui.svelte";
@@ -22,11 +22,26 @@
       case "nofolder": return "No folder";
       case "folder": return f.path.split("/").pop() ?? f.path;
       case "tag": return `#${f.name}`;
+      case "type": return f.id === "" ? "Logins" : `${ui.template(f.id).label}s`;
+      case "archived": return "Archive";
     }
   });
 
   function subtitle(e: EntrySummary): string {
-    return e.username || e.host || (ui.filter.kind === "folder" ? "" : e.folder) || "";
+    if (e.archived) return `Archived ${relativeDate(e.archived_at)}`;
+    const t = ui.template(e.template);
+    return e.username || e.host || (ui.filter.kind === "folder" ? "" : e.folder) || (t.id ? t.label : "");
+  }
+
+  function newMenu(e: MouseEvent) {
+    contextMenu.showBelow(e.currentTarget as HTMLElement, [
+      ...ui.templates.map((t) => ({
+        label: t.id === "" ? "Login" : t.label,
+        icon: t.icon,
+        shortcut: t.id === "" ? `${MOD}+N` : undefined,
+        action: () => A.newEntry(t.id),
+      })),
+    ]);
   }
 
   function issue(e: EntrySummary): string | null {
@@ -66,6 +81,16 @@
 
   function rowMenu(e: MouseEvent, entry: EntrySummary) {
     ui.selectedId = entry.id;
+    if (entry.archived) {
+      contextMenu.show(e, [
+        { label: "Restore", icon: "restore", shortcut: "Del", action: () => A.restoreEntry(entry.id) },
+        { separator: true },
+        { label: "Copy password", icon: "key", action: () => A.copyPassword(entry.id), disabled: !entry.has_password },
+        { label: "Copy username", icon: "user", action: () => A.copyUsername(entry.id), disabled: !entry.username },
+        { label: "Edit", icon: "edit", shortcut: "Enter", action: () => A.editEntry(entry.id) },
+      ]);
+      return;
+    }
     contextMenu.show(e, [
       { label: "Copy password", icon: "key", shortcut: `${MOD}+C`, action: () => A.copyPassword(entry.id), disabled: !entry.has_password },
       { label: "Copy username", icon: "user", shortcut: `${MOD}+B`, action: () => A.copyUsername(entry.id), disabled: !entry.username },
@@ -77,7 +102,7 @@
       { label: "Move to folder…", icon: "move", action: () => A.moveEntries([entry.id]) },
       { label: "Show password in large type", icon: "type", action: () => A.largeType(entry.id), disabled: !entry.has_password },
       { separator: true },
-      { label: "Delete…", icon: "trash", shortcut: "Del", danger: true, action: () => A.deleteEntry(entry.id) },
+      { label: "Archive", icon: "archive", shortcut: "Del", action: () => A.archiveEntry(entry.id) },
     ]);
   }
 </script>
@@ -109,7 +134,12 @@
         <kbd class="hint-key">{MOD}+F</kbd>
       {/if}
     </div>
-    <button class="btn primary new" title="New entry ({MOD}+N)" onclick={A.newEntry}><Icon name="plus" size={17} /> New</button>
+    <div class="new-group">
+      <button class="btn primary new" title="New entry ({MOD}+N)" onclick={() => A.newEntry()}><Icon name="plus" size={17} /> New</button>
+      <button class="btn primary new-more" title="New card, Wi-Fi network, note…" aria-label="Choose the type of the new entry" onclick={newMenu}>
+        <Icon name="chevron-down" size={15} />
+      </button>
+    </div>
   </div>
 
   <div class="heading">
@@ -121,6 +151,7 @@
   <div class="entries" role="listbox" aria-label="Entries" tabindex="0" bind:this={listEl} {onkeydown}>
     {#each entries as e (e.id)}
       {@const problem = issue(e)}
+      {@const t = ui.template(e.template)}
       <div
         class="entry-row"
         class:selected={ui.selectedId === e.id}
@@ -128,7 +159,7 @@
         role="option"
         aria-selected={ui.selectedId === e.id}
         tabindex="-1"
-        draggable="true"
+        draggable={!e.archived}
         onmousedown={() => (ui.selectedId = e.id)}
         ondblclick={() => A.editEntry(e.id)}
         oncontextmenu={(ev) => rowMenu(ev, e)}
@@ -137,7 +168,9 @@
           if (ev.dataTransfer) ev.dataTransfer.effectAllowed = "move";
         }}
       >
-        <span class="avatar" style="background: {avatarColor(e.title)}">{avatarLetter(e.title)}</span>
+        <span class="avatar" class:faded={e.archived} style="background: {avatarColor(e.title)}">
+          {#if t.id}<Icon name={t.icon} size={18} stroke={1.9} />{:else}{avatarLetter(e.title)}{/if}
+        </span>
         <span class="text">
           <span class="title">{e.title}</span>
           <span class="sub">{subtitle(e) || "\u00a0"}</span>
@@ -150,11 +183,18 @@
       </div>
     {:else}
       <div class="empty">
-        {#if ui.view?.counts.all === 0}
+        {#if ui.filter.kind === "archived" && !ui.search}
+          <Icon name="archive" size={34} stroke={1.4} />
+          <strong>The archive is empty</strong>
+          <p>
+            Nothing in PwMan is ever deleted. Archive entries you no longer use (select one and press Del) and they
+            wait here, out of the way, until you restore them.
+          </p>
+        {:else if ui.view?.counts.all === 0}
           <Icon name="key" size={34} stroke={1.4} />
           <strong>Your vault is empty</strong>
           <p>Add your first password, or bring them over from your browser or another password manager.</p>
-          <button class="btn primary" onclick={A.newEntry}><Icon name="plus" size={16} /> Add a password</button>
+          <button class="btn primary" onclick={() => A.newEntry()}><Icon name="plus" size={16} /> Add a password</button>
           <button class="btn" onclick={A.importCsv}><Icon name="import" size={16} /> Import from CSV…</button>
         {:else if ui.search}
           <Icon name="search" size={30} stroke={1.4} />
@@ -225,9 +265,28 @@
     cursor: pointer;
   }
 
+  .new-group {
+    display: flex;
+    gap: 1px;
+  }
+
   .new {
     height: 36px;
-    padding: 0 12px;
+    padding: 0 10px 0 12px;
+    border-top-right-radius: 0;
+    border-bottom-right-radius: 0;
+  }
+
+  .new-more {
+    height: 36px;
+    padding: 0 7px;
+    border-top-left-radius: 0;
+    border-bottom-left-radius: 0;
+  }
+
+  .avatar.faded {
+    opacity: 0.55;
+    filter: grayscale(0.6);
   }
 
   .heading {

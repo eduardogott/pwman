@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 
 use pwman_core::analysis::{self, SecurityReport};
-use pwman_core::models::{CustomField, Entry, TotpConfig, VaultSettings, in_folder};
+use pwman_core::models::{CustomField, Entry, TotpConfig, VaultSettings, age_in_days, in_folder, parse_iso};
 use pwman_core::strength::StrengthReport;
 use pwman_core::{Vault, totp};
 use serde::{Deserialize, Serialize};
@@ -45,6 +45,9 @@ pub struct EntrySummary {
     pub old: bool,
     pub search: String,
     pub updated_at: String,
+    pub template: String,
+    pub archived: bool,
+    pub archived_at: String,
 }
 
 #[derive(Serialize)]
@@ -71,6 +74,43 @@ pub struct Counts {
     pub reused: usize,
     pub old: usize,
     pub no_folder: usize,
+    pub archived: usize,
+    /// Active entries per type id ("" = login).
+    pub types: HashMap<String, usize>,
+}
+
+/// Should the UI remind the user to save a backup copy somewhere else?
+#[derive(Serialize, Default)]
+pub struct BackupStatus {
+    pub due: bool,
+    /// Days since the last backup copy, or `None` if there never was one.
+    pub days_since: Option<i64>,
+    pub last: String,
+    /// The automatic backups folder (next to the vault).
+    pub backups_dir: String,
+}
+
+/// Never backed up: remind after a week at most, so a new vault gets a copy early.
+const FIRST_REMINDER_DAYS: u32 = 7;
+
+pub fn backup_status(vault: &Vault, now: OffsetDateTime) -> BackupStatus {
+    let s = &vault.settings;
+    let days_since = (!s.last_backup_copy.is_empty()).then(|| age_in_days(&s.last_backup_copy, now)).flatten();
+    let snoozed = parse_iso(&s.backup_reminder_snoozed_until).is_some_and(|t| t > now);
+    let due = s.backup_reminder_days > 0
+        && !snoozed
+        && vault.active_entries().next().is_some()
+        && match days_since {
+            Some(days) => days >= i64::from(s.backup_reminder_days),
+            None => age_in_days(vault.created(), now)
+                .is_none_or(|age| age >= i64::from(s.backup_reminder_days.min(FIRST_REMINDER_DAYS))),
+        };
+    BackupStatus {
+        due,
+        days_since,
+        last: s.last_backup_copy.clone(),
+        backups_dir: vault.backup_dir().to_string_lossy().into_owned(),
+    }
 }
 
 #[derive(Serialize)]
@@ -83,6 +123,7 @@ pub struct VaultView {
     pub counts: Counts,
     pub settings: VaultSettings,
     pub overall: u32,
+    pub backup: BackupStatus,
 }
 
 pub fn report_for(vault: &Vault) -> SecurityReport {
@@ -117,6 +158,9 @@ pub fn vault_view(vault: &Vault) -> VaultView {
                 old: old.contains(e.id.as_str()),
                 search: e.search_text(),
                 updated_at: e.updated_at.clone(),
+                template: e.template.clone(),
+                archived: e.is_archived(),
+                archived_at: e.archived_at.clone(),
             }
         })
         .collect();
@@ -129,13 +173,13 @@ pub fn vault_view(vault: &Vault) -> VaultView {
             path: f.clone(),
             name: f.rsplit('/').next().unwrap_or(f).to_string(),
             depth: f.matches('/').count(),
-            count: vault.entries.iter().filter(|e| !e.folder.is_empty() && in_folder(&e.folder, f)).count(),
+            count: vault.active_entries().filter(|e| !e.folder.is_empty() && in_folder(&e.folder, f)).count(),
             has_children: all_folders.iter().any(|c| c.len() > f.len() && in_folder(c, f)),
         })
         .collect();
 
     let mut tag_counts: HashMap<String, usize> = HashMap::new();
-    for e in &vault.entries {
+    for e in vault.active_entries() {
         for t in &e.tags {
             *tag_counts.entry(t.to_lowercase()).or_default() += 1;
         }
@@ -146,14 +190,20 @@ pub fn vault_view(vault: &Vault) -> VaultView {
         .map(|t| TagInfo { count: tag_counts.get(&t.to_lowercase()).copied().unwrap_or(0), name: t })
         .collect();
 
+    let mut types: HashMap<String, usize> = HashMap::new();
+    for e in vault.active_entries() {
+        *types.entry(e.template.clone()).or_default() += 1;
+    }
     let counts = Counts {
-        all: vault.entries.len(),
-        favorites: vault.entries.iter().filter(|e| e.favorite).count(),
-        totp: vault.entries.iter().filter(|e| e.totp.is_some()).count(),
+        all: vault.active_entries().count(),
+        favorites: vault.active_entries().filter(|e| e.favorite).count(),
+        totp: vault.active_entries().filter(|e| e.totp.is_some()).count(),
         weak: report.weak.len(),
         reused: report.reused.len(),
         old: report.old.len(),
-        no_folder: vault.entries.iter().filter(|e| e.folder.is_empty()).count(),
+        no_folder: vault.active_entries().filter(|e| e.folder.is_empty()).count(),
+        archived: vault.entries.iter().filter(|e| e.is_archived()).count(),
+        types,
     };
 
     VaultView {
@@ -165,6 +215,7 @@ pub fn vault_view(vault: &Vault) -> VaultView {
         counts,
         settings: vault.settings.clone(),
         overall: report.overall,
+        backup: backup_status(vault, OffsetDateTime::now_utc()),
     }
 }
 
@@ -206,11 +257,20 @@ pub struct EntryDetail {
     pub password_changed_at: String,
     pub history_count: usize,
     pub report: Option<StrengthReport>,
+    pub template: String,
+    pub archived_at: String,
+}
+
+/// How many *other* active entries use this entry's password.
+pub fn reuse_count(vault: &Vault, e: &Entry) -> usize {
+    if e.password.is_empty() {
+        return 0;
+    }
+    vault.active_entries().filter(|o| o.id != e.id && o.password == e.password).count()
 }
 
 pub fn entry_detail(vault: &Vault, e: &Entry) -> EntryDetail {
-    let reused =
-        vault.entries.iter().filter(|o| o.id != e.id && !e.password.is_empty() && o.password == e.password).count();
+    let reused = reuse_count(vault, e);
     let report = (!e.password.is_empty())
         .then(|| analysis::rate_entry(e, vault.settings.password_max_age_days, reused, OffsetDateTime::now_utc()));
     EntryDetail {
@@ -248,6 +308,8 @@ pub fn entry_detail(vault: &Vault, e: &Entry) -> EntryDetail {
         password_changed_at: e.password_changed_at.clone(),
         history_count: e.password_history.len(),
         report,
+        template: e.template.clone(),
+        archived_at: e.archived_at.clone(),
     }
 }
 
@@ -266,6 +328,9 @@ pub struct EntryEdit {
     pub fields: Vec<CustomField>,
     /// otpauth:// URI or a base32 setup key; empty for none.
     pub totp: String,
+    /// Entry type ("" = login).
+    #[serde(default)]
+    pub template: String,
 }
 
 impl EntryEdit {
@@ -282,6 +347,7 @@ impl EntryEdit {
             tags: e.tags.clone(),
             fields: e.fields.clone(),
             totp: e.totp.as_ref().map(|t| totp::to_otpauth_uri(t, "")).unwrap_or_default(),
+            template: e.template.clone(),
         }
     }
 }
@@ -391,8 +457,7 @@ pub fn report_view(vault: &Vault) -> ReportView {
         .filter_map(|id| {
             let me = by_id.get(id.as_str())?;
             let others: Vec<&str> = vault
-                .entries
-                .iter()
+                .active_entries()
                 .filter(|o| o.id != *id && o.password == me.password)
                 .map(|o| o.title.as_str())
                 .collect();
@@ -452,6 +517,30 @@ pub struct ImportSample {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn backup_reminder() {
+        let dir = std::env::temp_dir().join(format!("pwman-dto-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("v.pwm");
+        let (mut vault, _) = Vault::create(&path, "pw", &pwman_core::crypto::KdfParams::fast_for_tests()).unwrap();
+        let now = OffsetDateTime::now_utc();
+        let later = |days: i64| now + time::Duration::days(days);
+        assert!(!backup_status(&vault, later(100)).due, "an empty vault needs no reminder");
+        vault.add(Entry::new("x"));
+        assert!(!backup_status(&vault, now).due, "a brand new vault isn't nagged right away");
+        assert!(backup_status(&vault, later(8)).due, "never backed up: remind after a week");
+        vault.settings.last_backup_copy = pwman_core::models::format_iso(now);
+        assert!(!backup_status(&vault, later(29)).due);
+        let status = backup_status(&vault, later(30));
+        assert!(status.due && status.days_since == Some(30));
+        vault.settings.backup_reminder_snoozed_until = pwman_core::models::format_iso(later(37));
+        assert!(!backup_status(&vault, later(36)).due && backup_status(&vault, later(38)).due);
+        vault.settings.backup_reminder_days = 0;
+        assert!(!backup_status(&vault, later(1000)).due);
+        drop(vault);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn hosts() {

@@ -52,6 +52,54 @@ pub fn decode_pixels(width: usize, height: usize, pixels: &[u8], bgra: bool) -> 
     decode_luma(w, h, &small)
 }
 
+/// A QR code as rows of dark (`true`) and light modules, without the quiet zone.
+#[derive(serde::Serialize)]
+pub struct QrMatrix {
+    pub size: usize,
+    /// `size * size` characters, row by row: '1' = dark.
+    pub modules: String,
+}
+
+pub fn encode(text: &str) -> Result<QrMatrix, String> {
+    let code = qrcode::QrCode::with_error_correction_level(text.as_bytes(), qrcode::EcLevel::M)
+        .map_err(|e| format!("Couldn't make a QR code: {e}"))?;
+    let modules = code.to_colors().iter().map(|c| if *c == qrcode::Color::Dark { '1' } else { '0' }).collect();
+    Ok(QrMatrix { size: code.width(), modules })
+}
+
+/// Escape a value for the `WIFI:` QR format.
+fn wifi_escape(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for c in value.chars() {
+        if matches!(c, '\\' | ';' | ',' | ':' | '"') {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// The text phone cameras read to join a Wi-Fi network: `WIFI:T:WPA;S:name;P:password;;`.
+pub fn wifi_join_text(ssid: &str, password: &str, security: &str, hidden: bool) -> String {
+    let security = security.trim().to_uppercase();
+    let kind = if security == "OPEN" || security == "NONE" || password.is_empty() {
+        "nopass"
+    } else if security == "WEP" {
+        "WEP"
+    } else {
+        "WPA"
+    };
+    let mut text = format!("WIFI:T:{kind};S:{};", wifi_escape(ssid));
+    if kind != "nopass" {
+        text.push_str(&format!("P:{};", wifi_escape(password)));
+    }
+    if hidden {
+        text.push_str("H:true;");
+    }
+    text.push(';');
+    text
+}
+
 pub fn decode_image_bytes(bytes: &[u8]) -> Result<Vec<String>, String> {
     let img = image::load_from_memory(bytes).map_err(|e| format!("Couldn't read the image: {e}"))?;
     let rgba = img.to_rgba8();
@@ -91,5 +139,32 @@ mod tests {
         }
         assert_eq!(decode_pixels(sw, sh, &screen, true).len(), 1);
         assert!(decode_pixels(10, 10, &[255; 400], false).is_empty());
+    }
+
+    #[test]
+    fn wifi_join_codes() {
+        assert_eq!(wifi_join_text("Home", "pa;ss", "WPA2/WPA3", false), "WIFI:T:WPA;S:Home;P:pa\\;ss;;");
+        assert_eq!(wifi_join_text("Cafe", "", "Open", true), "WIFI:T:nopass;S:Cafe;H:true;;");
+        assert_eq!(wifi_join_text("Old", "x", "WEP", false), "WIFI:T:WEP;S:Old;P:x;;");
+    }
+
+    #[test]
+    fn encoded_codes_can_be_read_back() {
+        let text = wifi_join_text("My \"Net\"", "correct horse battery staple", "WPA2", false);
+        let qr = encode(&text).unwrap();
+        assert_eq!(qr.modules.len(), qr.size * qr.size);
+        // Render with a quiet zone, 4 pixels per module, and decode it again.
+        let (scale, quiet) = (4, 4);
+        let side = (qr.size + 2 * quiet) * scale;
+        let mut luma = vec![255u8; side * side];
+        for (i, c) in qr.modules.chars().enumerate() {
+            if c == '1' {
+                let (mx, my) = (i % qr.size + quiet, i / qr.size + quiet);
+                for y in my * scale..(my + 1) * scale {
+                    luma[y * side + mx * scale..y * side + (mx + 1) * scale].fill(0);
+                }
+            }
+        }
+        assert_eq!(decode_luma(side, side, &luma), [text]);
     }
 }

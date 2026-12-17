@@ -1,9 +1,9 @@
 <script lang="ts">
   import { api } from "../lib/api";
   import * as A from "../lib/actions";
-  import { avatarColor, avatarLetter, formatDate, MOD, plural } from "../lib/format";
+  import { avatarColor, avatarLetter, formatDate, formatDateTime, MOD, plural } from "../lib/format";
   import { contextMenu } from "../lib/menu.svelte";
-  import type { EntryDetail, SecretRef } from "../lib/types";
+  import type { EntryDetail, FieldKind, SecretRef } from "../lib/types";
   import { ui } from "../lib/ui.svelte";
   import ColoredText from "./ColoredText.svelte";
   import Icon from "./Icon.svelte";
@@ -61,15 +61,32 @@
     }
   }
 
+  const template = $derived(ui.template(detail?.template));
+  const archived = $derived(!!detail?.archived_at);
+
+  function fieldKind(name: string): FieldKind {
+    const lower = name.trim().toLowerCase();
+    return template.fields.find((f) => f.name.toLowerCase() === lower)?.kind ?? "text";
+  }
+
+  /** Card numbers in groups of four: 4111 1111 1111 1111. */
+  function display(value: string, kind: FieldKind): string {
+    if (kind === "card-number" && /^[\d ]+$/.test(value)) return value.replace(/\s+/g, "").replace(/(\d{4})(?=\d)/g, "$1 ");
+    return value;
+  }
+
   function moreMenu(e: MouseEvent) {
     if (!detail) return;
     const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
     contextMenu.show(new MouseEvent("contextmenu", { clientX: r.right - 220, clientY: r.bottom + 4 }), [
-      { label: "Move to folder…", icon: "move", action: () => A.moveEntries([id]) },
+      { label: "Move to folder…", icon: "move", action: () => A.moveEntries([id]), disabled: archived },
       { label: "Show password in large type", icon: "type", shortcut: `${MOD}+Shift+P`, action: () => A.largeType(id), disabled: !detail.password_length },
+      ...(detail.template === "wifi" ? [{ label: "Show QR code to join…", icon: "qr", action: () => A.wifiQr(id) }] : []),
       { label: "Password history…", icon: "history", action: () => A.showHistory(id) },
       { separator: true },
-      { label: "Delete…", icon: "trash", danger: true, action: () => A.deleteEntry(id) },
+      archived
+        ? { label: "Restore from archive", icon: "restore", shortcut: "Del", action: () => A.restoreEntry(id) }
+        : { label: "Archive", icon: "archive", shortcut: "Del", action: () => A.archiveEntry(id) },
     ]);
     e.stopPropagation();
   }
@@ -97,11 +114,28 @@
 
 {#if detail}
   <article class="detail">
+    {#if archived}
+      <div class="archived-banner" role="status">
+        <Icon name="archive" size={18} />
+        <span>
+          <strong>Archived {formatDateTime(detail.archived_at)}.</strong>
+          It's kept, but hidden everywhere else and left out of the security report.
+        </span>
+        <button class="btn" onclick={() => A.restoreEntry(id)}><Icon name="restore" size={16} /> Restore</button>
+      </div>
+    {/if}
     <header>
-      <span class="avatar big" style="background: {avatarColor(detail.title)}">{avatarLetter(detail.title)}</span>
+      <span class="avatar big" class:faded={archived} style="background: {avatarColor(detail.title)}">
+        {#if template.id}<Icon name={template.icon} size={28} stroke={1.8} />{:else}{avatarLetter(detail.title)}{/if}
+      </span>
       <div class="head-text">
         <h1 class="selectable">{detail.title}</h1>
         <div class="crumbs">
+          {#if template.id}
+            <button class="crumb" onclick={() => (ui.filter = { kind: "type", id: template.id })}>
+              <Icon name={template.icon} size={14} /> {template.label}
+            </button>
+          {/if}
           {#if detail.folder}
             <button class="crumb" onclick={() => (ui.filter = { kind: "folder", path: detail!.folder })}>
               <Icon name="folder" size={14} /> {detail.folder.replaceAll("/", " / ")}
@@ -121,10 +155,11 @@
       </div>
     </header>
 
+    {#if detail.username || detail.password_length || detail.totp || detail.url || detail.fields.length || !detail.notes || (template.id === "wifi" && !archived)}
     <div class="card fields">
       {#if detail.username}
         <div class="field">
-          <span class="name">Username</span>
+          <span class="name" title={template.username ?? "Username"}>{template.username ?? "Username"}</span>
           <span class="value selectable">{detail.username}</span>
           <span class="actions">
             <button class="icon-btn" title="Copy username ({MOD}+B)" onclick={() => A.copySecret({ kind: "username" }, id)}><Icon name="copy" size={17} /></button>
@@ -134,7 +169,7 @@
 
       {#if detail.password_length > 0}
         <div class="field">
-          <span class="name">Password</span>
+          <span class="name" title={template.password ?? "Password"}>{template.password ?? "Password"}</span>
           <span class="value password selectable">
             {#if revealed.password !== undefined}<ColoredText text={revealed.password} />{:else}<span class="dots">{"•".repeat(Math.min(detail.password_length, 18))}</span>{/if}
           </span>
@@ -148,7 +183,7 @@
         </div>
         {#if detail.report}
           <div class="field rating">
-            <span class="name">Security</span>
+            <span class="name">Rating</span>
             <div class="value rating-body">
               <StrengthBar score={detail.report.score} label={detail.report.label} />
               <div class="parts">
@@ -180,7 +215,7 @@
 
       {#if detail.url}
         <div class="field">
-          <span class="name">Website</span>
+          <span class="name" title={template.url ?? "Website"}>{template.url ?? "Website"}</span>
           <button class="value link selectable" title="Open {detail.url}" onclick={() => A.openWebsite(id)}>{detail.url}</button>
           <span class="actions">
             <button class="icon-btn" title="Open website ({MOD}+U)" onclick={() => A.openWebsite(id)}><Icon name="external" size={17} /></button>
@@ -191,30 +226,44 @@
 
       {#each detail.fields as f (f.index)}
         {@const k = `field:${f.index}`}
-        <div class="field">
+        {@const kind = fieldKind(f.name)}
+        {@const shown = f.hidden ? revealed[k] : (f.value ?? "")}
+        <div class="field" class:tall={shown !== undefined && shown.includes("\n")}>
           <span class="name" title={f.name}>{f.name}</span>
-          <span class="value selectable" class:mono={f.hidden && revealed[k] !== undefined}>
-            {#if !f.hidden}{f.value}{:else if revealed[k] !== undefined}{revealed[k]}{:else}<span class="dots">{"•".repeat(Math.min(f.length, 18))}</span>{/if}
+          <span class="value selectable" class:mono={(f.hidden && shown !== undefined) || kind === "card-number"} class:multi={shown?.includes("\n")}>
+            {#if shown !== undefined}{display(shown, kind)}{:else}<span class="dots">{"•".repeat(Math.min(f.length, 18))}</span>{/if}
           </span>
           <span class="actions">
             {#if f.hidden}
               <button class="icon-btn" title={revealed[k] !== undefined ? "Hide" : "Show"} onclick={() => toggleReveal({ kind: "field", index: f.index })}>
                 <Icon name={revealed[k] !== undefined ? "eye-off" : "eye"} size={17} />
               </button>
+              <button class="icon-btn" title="Show in large type" onclick={() => A.largeTypeField(id, f.index, f.name)}><Icon name="type" size={17} /></button>
             {/if}
-            <button class="icon-btn" title="Copy" onclick={() => A.copySecret({ kind: "field", index: f.index }, id)}><Icon name="copy" size={17} /></button>
+            <button class="icon-btn" title="Copy {f.name}" onclick={() => A.copySecret({ kind: "field", index: f.index }, id)}><Icon name="copy" size={17} /></button>
           </span>
         </div>
       {/each}
 
-      {#if !detail.username && !detail.password_length && !detail.totp && !detail.url && !detail.fields.length}
-        <p class="nothing muted">This entry has no login details yet. <button class="btn link" onclick={() => A.editEntry(id)}>Add some</button></p>
+      {#if template.id === "wifi" && !archived}
+        <div class="field">
+          <span class="name">Share</span>
+          <span class="value muted small">Let a phone join by scanning a code.</span>
+          <span class="actions">
+            <button class="btn" onclick={() => A.wifiQr(id)}><Icon name="qr" size={16} /> Show QR code</button>
+          </span>
+        </div>
+      {/if}
+
+      {#if !detail.username && !detail.password_length && !detail.totp && !detail.url && !detail.fields.length && !detail.notes}
+        <p class="nothing muted">This entry has no details yet. <button class="btn link" onclick={() => A.editEntry(id)}>Add some</button></p>
       {/if}
     </div>
+    {/if}
 
     {#if detail.notes}
       <div class="card notes-card">
-        <span class="name">Notes</span>
+        <span class="name">{template.notes}</span>
         <p class="notes-text selectable">{detail.notes}</p>
       </div>
     {/if}
@@ -235,6 +284,33 @@
     max-width: 760px;
     margin: 0 auto;
     padding: 26px 30px 30px;
+  }
+
+  .archived-banner {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin-bottom: 18px;
+    padding: 10px 12px 10px 16px;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: var(--surface-alt);
+    color: var(--muted);
+    font-size: 13px;
+  }
+
+  .archived-banner strong {
+    color: var(--text);
+    font-weight: 600;
+  }
+
+  .archived-banner span {
+    flex: 1;
+  }
+
+  .avatar.faded {
+    opacity: 0.55;
+    filter: grayscale(0.6);
   }
 
   header {
@@ -343,6 +419,24 @@
     font-size: 15.5px;
   }
 
+  .value.multi {
+    white-space: pre-wrap;
+    max-height: 240px;
+    overflow-y: auto;
+    font-size: 13px;
+    line-height: 1.45;
+  }
+
+  .field.tall {
+    align-items: start;
+    padding-top: 14px;
+    padding-bottom: 14px;
+  }
+
+  .small {
+    font-size: 13px;
+  }
+
   .dots {
     letter-spacing: 0.12em;
     color: var(--muted);
@@ -432,8 +526,11 @@
     padding: 18px 20px;
   }
 
-  .notes-card {
+  .fields + .notes-card {
     margin-top: 14px;
+  }
+
+  .notes-card {
     padding: 14px 20px 16px;
   }
 

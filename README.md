@@ -24,8 +24,11 @@ TypeScript** interface.
 | **Password health rating** | Every password gets a score from 0 to 100, built from four sub-scores: **guessability** (dictionary words, keyboard patterns, common/leaked passwords, via zxcvbn), **length**, **character variety** and **age**. Reused passwords are flagged too. See [How the score is calculated](#how-the-score-is-calculated). |
 | **Password generator** | Choose the length (4–128), upper case, lower case, numbers and symbols, a **minimum count for each type**, the symbols allowed and characters never to use, or avoid look-alike characters. Passphrase mode generates random words, e.g. `Tidal-Ember7-Gravel-Orchid-Canopy`. |
 | **Security report** | A score for the whole vault, plus lists of weak, reused and old passwords and accounts without 2FA. Click an item to jump to it. |
+| **Entry types** | Logins, plus templates for **payment cards**, **Wi-Fi networks**, **secure notes**, **identity documents**, **bank accounts**, **servers** and **software licences**, each with its own fields (card number, expiry, PIN, network name, IBAN, SSH key...). Pick one with the arrow next to **New**; the sidebar can show one type at a time. A Wi-Fi entry shows a **QR code** that phones scan to join the network. |
+| **Archive, never delete** | Nothing is ever deleted. **Archive** (`Del`) moves an entry to the **Archive** at the bottom of the sidebar, out of search, folders, tags and the security report, with an **Undo** button. Open the Archive to look at old entries or **Restore** them. |
 | **Folders, tags and custom fields** | Put entries in folders (nested, e.g. `Work/Servers`) and give them any number of tags. Drag an entry onto a folder in the sidebar, or right-click it → **Move to folder**. Add custom fields such as a PIN, an account number or a security question; mark a field **hidden** to mask it and copy it like a password. |
-| **Large type** | Shows a password in big, numbered characters with digits and symbols in different colours, for typing it on a TV, phone or console. `Ctrl+Shift+P` or the **T** button. |
+| **Large type** | Shows a password, or any hidden field such as a card number, PIN or licence key, in big, numbered characters with digits and symbols in different colours, for typing it on a TV, phone or console. `Ctrl+Shift+P` or the **T** button. |
+| **Emergency sheet** | `Ctrl+P` prints one A4 page with your recovery key (printed, or boxes to fill in by hand), where the vault and its backups are, and the steps to get back in. Offered when the vault is created and in Settings. |
 | **Simple UI** | Search (also matches notes, folders, tags and custom fields), favorites, one-click copy, right-click menus, light/dark/system theme, keyboard shortcuts. |
 
 ### Also included
@@ -34,7 +37,8 @@ TypeScript** interface.
 - **Clipboard protection.** Copied passwords are cleared after 30 s (only if the clipboard still holds them) and kept out of Windows clipboard history and cloud clipboard.
 - **Password history.** When you change a password, the old one is kept (last 20) with the date it was replaced.
 - **Encrypted automatic backups.** The first time you save in a session, PwMan copies the previous version of the vault to a `backups` folder and keeps the last 10. Each backup is a full vault that opens with your master password or recovery key.
-- **Import** from Chrome, Edge, Firefox, Brave, Bitwarden, LastPass, 1Password, KeePass/KeePassXC, Proton Pass and Dashlane CSV exports, including their folders/groups, tags, 2FA secrets and (Bitwarden) custom fields. You see a preview first, duplicates are skipped, and PwMan offers to delete the CSV afterwards. **Export** to CSV asks for your master password again.
+- **Backup reminder.** Those backups sit on the same disk, so PwMan also reminds you to save a copy somewhere else (a USB stick, another drive) every 30 days, and a week after you create the vault. Change the interval or switch it off in **Settings → Backups**.
+- **Import** from Chrome, Edge, Firefox, Brave, Bitwarden, LastPass, 1Password, KeePass/KeePassXC, Proton Pass and Dashlane CSV exports, including their folders/groups, tags, 2FA secrets and (Bitwarden) custom fields. You see a preview first, duplicates are skipped, and PwMan offers to delete the CSV afterwards. **Export** to CSV asks for your master password again; it includes archived entries and keeps each entry's type (`type` and `archived` columns), so an export imports back as it was.
 - **Screen-capture protection** (optional) hides the window from screenshots and screen sharing.
 - **Caps Lock warning** on password fields.
 - **Tamper detection.** If any byte of the vault file is changed, the change is detected.
@@ -46,11 +50,12 @@ TypeScript** interface.
 |---|---|---|---|
 | `Ctrl+F` | Search | `Ctrl+N` | New entry |
 | `Ctrl+C` | Copy password | `Ctrl+E` / `Enter` | Edit entry |
-| `Ctrl+B` | Copy username | `Del` | Delete entry |
+| `Ctrl+B` | Copy username | `Del` | Archive (or restore) entry |
 | `Ctrl+T` | Copy 2FA code | `Ctrl+Shift+N` | New folder |
 | `Ctrl+U` | Open website | `Ctrl+G` | Password generator |
 | `Ctrl+Shift+P` | Large type | `Ctrl+,` | Settings |
 | `Ctrl+L` | Lock | `F1` | All shortcuts |
+| `Ctrl+P` | Print emergency sheet | | |
 
 ## Install (Windows 10/11)
 
@@ -65,11 +70,11 @@ current updates. On a PC without it, the installer downloads it from Microsoft o
 
 > **"Windows protected your PC" / SmartScreen:** the installer isn't code-signed, so Windows may warn
 > about an unknown publisher. Click **More info → Run anyway**. You can also build the installer yourself
-> from this source code (see below). There is no free certificate for a project like this one today:
-> [SignPath Foundation](https://signpath.org/) signs open-source projects for free, but only ones with an
-> OSI-approved licence that it approves (and the publisher shown is then "SignPath Foundation"), and
-> Microsoft's [Artifact Signing](https://azure.microsoft.com/pricing/details/artifact-signing/) is a paid
-> monthly service.
+> from this source code (see below). Code-signing certificates aren't free: the one free route is
+> [SignPath Foundation](https://signpath.org/), which signs open-source projects with an OSI-approved licence
+> (PwMan is MIT-licensed, so it can apply) once the project is accepted, and the publisher shown is then
+> "SignPath Foundation". Microsoft's [Artifact Signing](https://azure.microsoft.com/pricing/details/artifact-signing/)
+> is a paid monthly service.
 
 ### Where is my data?
 
@@ -170,6 +175,22 @@ cargo clippy --workspace --all-targets -- -D warnings
 npm run check                                            # svelte-check / TypeScript
 ```
 
+### Fuzzing
+
+The parsers that read untrusted input (the vault file, the decrypted vault contents, CSV imports, 2FA
+setup keys and `otpauth://` links, and the text clean-up for folders, tags and dates) are fuzzed with
+[cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz) / libFuzzer. Each target also checks that what it
+parses survives a round trip (save → load, export → import, parse → URI → parse). It needs a nightly
+toolchain; see [`fuzz/README.md`](fuzz/README.md):
+
+```powershell
+cargo install cargo-fuzz --version 0.13.2 --locked
+cd fuzz
+cargo +nightly fuzz run csv_import corpus/csv_import seeds/csv_import -- -max_total_time=300
+```
+
+### Self-test
+
 Every build has a built-in end-to-end check: `PwMan.exe --self-test report.txt` creates a vault in a
 temporary folder, runs the Rust checks, then drives the real window through the same IPC calls the
 interface uses (create, save, reveal, 2FA, lock, unlock), writes a PASS/FAIL report and exits with 0 or 1.
@@ -178,17 +199,20 @@ Your real vault is never touched.
 The GitHub Actions workflow (`.github/workflows/build.yml`) runs on every push. On Linux it checks the
 formatting, runs clippy, the tests and `svelte-check`, and runs the self-test in a virtual display. On
 Windows it runs the tests, builds the app and the NSIS installer, runs the built `.exe`'s self-test, then
-installs it silently, runs the installed app's self-test and uninstalls it. To publish a release, push a tag
-such as `v0.2.0`; the workflow attaches the installer to a GitHub Release.
+installs it silently, runs the installed app's self-test and uninstalls it. A third job runs every fuzz target
+for a minute. To publish a release, push a tag such as `v0.2.0`: once all three jobs pass, the workflow
+creates a GitHub Release with the installer and the notes from `docs/release-notes/v0.2.0.md`.
 
 ## Project layout
 
 ```
 crates/pwman-core/   Rust library with no UI: crypto, vault file, TOTP, strength scoring, generator,
-                     CSV import/export, security report, settings (+ unit tests)
+                     entry templates, CSV import/export, security report, settings (+ unit tests)
 src-tauri/           Tauri app: commands the UI can call, clipboard, QR scanning, auto-lock,
                      Windows integration (Win+L, screen capture), self-test, icons, installer config
 src/                 Svelte + TypeScript interface (components/, dialogs/, lib/)
+fuzz/                cargo-fuzz targets for the parsers, with seed inputs
+docs/release-notes/  the text of each GitHub Release
 ```
 
 ## Ideas for later
@@ -197,3 +221,8 @@ src/                 Svelte + TypeScript interface (components/, dialogs/, lib/)
 - A browser extension that talks only to the local app (native messaging), still with no network access.
 - File attachments.
 - Offline breach check against a downloaded copy of the Have I Been Pwned password list.
+
+## License
+
+[MIT](LICENSE). The libraries PwMan is built with are listed with their licences in
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

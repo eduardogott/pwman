@@ -14,7 +14,7 @@
     {#each chars as ch, i (i)}
       {@const cls = charClass(ch)}
       <div class="cell">
-        <span class="ch mono {cls}">{cls === "space" ? "␣" : ch}</span>
+        <span class="ch mono {cls}">{ch === "\n" ? "↵" : cls === "space" ? "␣" : ch}</span>
         <span class="idx">{i + 1}</span>
       </div>
     {/each}

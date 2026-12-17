@@ -48,6 +48,8 @@
     "active": true,
     "targets": ["nsis"],
     "publisher": "PwMan",
+    "copyright": "Copyright (c) 2026 eduardogott. MIT License.",
+    "license": "MIT",
     "category": "Utility",
     "shortDescription": "Offline password manager with built-in 2FA codes",
     "longDescription": "PwMan keeps your passwords and 2FA codes in an encrypted vault on your own computer. It never connects to the internet.",

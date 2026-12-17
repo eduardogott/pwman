@@ -173,8 +173,8 @@ fn wrap_key(vault_key: &Key, secret: &str, slot_name: &str, vault_id: &str, kdf:
     })
 }
 
-/// Unwrap a slot. `Ok(None)` means the secret was wrong.
-fn unwrap_key(slot: &Slot, secret: &str, slot_name: &str, vault_id: &str) -> Result<Option<Key>> {
+/// Check a slot's parameters and decode its salt, nonce and wrapped key.
+fn decode_slot(slot: &Slot, slot_name: &str) -> Result<(Vec<u8>, Vec<u8>, Vec<u8>)> {
     let damaged = || VaultError::Corrupt(format!("The vault's {slot_name} key slot is damaged."));
     slot.kdf.validate().map_err(map_kdf_error)?;
     let salt = crypto::b64d(&slot.salt).map_err(|_| damaged())?;
@@ -183,6 +183,12 @@ fn unwrap_key(slot: &Slot, secret: &str, slot_name: &str, vault_id: &str) -> Res
     if salt.len() < 8 || nonce.len() != crypto::NONCE_LEN {
         return Err(damaged());
     }
+    Ok((salt, nonce, wrapped))
+}
+
+/// Unwrap a slot. `Ok(None)` means the secret was wrong.
+fn unwrap_key(slot: &Slot, secret: &str, slot_name: &str, vault_id: &str) -> Result<Option<Key>> {
+    let (salt, nonce, wrapped) = decode_slot(slot, slot_name)?;
     let kek = crypto::derive_key(secret, &salt, &slot.kdf).map_err(map_kdf_error)?;
     match crypto::decrypt(&kek, &nonce, &wrapped, &slot_aad(slot_name, vault_id)) {
         Ok(plain) => {
@@ -228,7 +234,7 @@ fn atomic_write(path: &Path, data: &[u8]) -> Result<()> {
     Err(VaultError::io("Couldn't replace the vault file", last_err.expect("at least one attempt")))
 }
 
-fn read_doc(path: &Path) -> Result<(Vec<u8>, Header, Box<RawValue>, EncryptedPayload)> {
+fn read_doc(path: &Path) -> Result<(Header, Box<RawValue>, EncryptedPayload)> {
     let raw = fs::read(path).map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
             VaultError::Invalid(format!("Vault file not found: {}", path.display()))
@@ -236,8 +242,13 @@ fn read_doc(path: &Path) -> Result<(Vec<u8>, Header, Box<RawValue>, EncryptedPay
             VaultError::io("Couldn't read the vault file", e)
         }
     })?;
+    parse_doc(&raw)
+}
+
+/// Parse the vault container (everything outside the encrypted payload).
+fn parse_doc(raw: &[u8]) -> Result<(Header, Box<RawValue>, EncryptedPayload)> {
     let not_a_vault = || VaultError::Corrupt("This file is not a PwMan vault (or it is damaged).".into());
-    let probe: Probe = serde_json::from_slice(&raw).map_err(|_| not_a_vault())?;
+    let probe: Probe = serde_json::from_slice(raw).map_err(|_| not_a_vault())?;
     if probe.format.as_ref().and_then(Value::as_str) != Some(FORMAT_NAME) {
         return Err(VaultError::Corrupt("This file is not a PwMan vault.".into()));
     }
@@ -253,10 +264,10 @@ fn read_doc(path: &Path) -> Result<(Vec<u8>, Header, Box<RawValue>, EncryptedPay
     if version < u64::from(FORMAT_VERSION) {
         return Err(VaultError::LegacyFormat);
     }
-    let doc: DocIn = serde_json::from_slice(&raw).map_err(|_| not_a_vault())?;
+    let doc: DocIn = serde_json::from_slice(raw).map_err(|_| not_a_vault())?;
     let header: Header = serde_json::from_str(doc.header.get())
         .map_err(|_| VaultError::Corrupt("The vault header is damaged.".into()))?;
-    Ok((raw, header, doc.header, doc.payload))
+    Ok((header, doc.header, doc.payload))
 }
 
 fn decrypt_payload(key: &Key, header_raw: &str, payload: &EncryptedPayload) -> Result<PayloadIn> {
@@ -270,12 +281,41 @@ fn decrypt_payload(key: &Key, header_raw: &str, payload: &EncryptedPayload) -> R
                 .into(),
         )
     })?;
-    let mut parsed: PayloadIn = serde_json::from_slice(&plaintext)
+    parse_payload(&plaintext)
+}
+
+/// Parse decrypted vault contents and clean them up (entries, settings, folders).
+fn parse_payload(plaintext: &[u8]) -> Result<PayloadIn> {
+    let mut parsed: PayloadIn = serde_json::from_slice(plaintext)
         .map_err(|_| VaultError::Corrupt("The vault contents could not be read.".into()))?;
     for e in &mut parsed.entries {
         e.normalize();
     }
+    parsed.settings.sanitize();
+    parsed.folders = parsed.folders.iter().map(|f| normalize_folder(f)).filter(|f| !f.is_empty()).collect();
     Ok(parsed)
+}
+
+/// Parse a vault file up to (not including) key derivation: the container, the header and
+/// every key slot's parameters. Unlocking runs exactly these steps first. Used by the fuzz
+/// targets; returns the slot names.
+#[doc(hidden)]
+pub fn inspect_container(raw: &[u8]) -> Result<Vec<String>> {
+    let (header, _header_raw, payload) = parse_doc(raw)?;
+    for (name, slot) in &header.slots {
+        decode_slot(slot, name)?;
+    }
+    let damaged = || VaultError::Corrupt("The vault data section is damaged.".into());
+    crypto::b64d(&payload.nonce).map_err(|_| damaged())?;
+    crypto::b64d(&payload.ciphertext).map_err(|_| damaged())?;
+    Ok(header.slots.keys().cloned().collect())
+}
+
+/// Parse decrypted vault contents exactly as unlocking does. Used by the fuzz targets.
+#[doc(hidden)]
+pub fn inspect_payload(plaintext: &[u8]) -> Result<(Vec<Entry>, VaultSettings, Vec<String>)> {
+    let parsed = parse_payload(plaintext)?;
+    Ok((parsed.entries, parsed.settings, parsed.folders))
 }
 
 // --------------------------------------------------------------------------- vault
@@ -348,7 +388,7 @@ impl Vault {
     }
 
     fn open(path: &Path, secret: &str, slot_name: &str) -> Result<Vault> {
-        let (_raw, header, header_raw, payload) = read_doc(path)?;
+        let (header, header_raw, payload) = read_doc(path)?;
         let slot = header
             .slots
             .get(slot_name)
@@ -359,16 +399,13 @@ impl Vault {
             VaultError::WrongRecoveryKey
         })?;
         let payload = decrypt_payload(&key, header_raw.get(), &payload)?;
-        let mut settings = payload.settings;
-        settings.sanitize();
-        let folders = payload.folders.iter().map(|f| normalize_folder(f)).filter(|f| !f.is_empty()).collect();
         Ok(Vault {
             path: path.to_path_buf(),
             key: Some(key),
             header,
             entries: payload.entries,
-            settings,
-            folders,
+            settings: payload.settings,
+            folders: payload.folders,
             payload_extra: payload.extra,
             backed_up_this_session: false,
         })
@@ -391,6 +428,11 @@ impl Vault {
 
     pub fn vault_id(&self) -> &str {
         &self.header.vault_id
+    }
+
+    /// When the vault was created (ISO 8601).
+    pub fn created(&self) -> &str {
+        &self.header.created
     }
 
     pub fn is_locked(&self) -> bool {
@@ -587,17 +629,39 @@ impl Vault {
         self.entries.push(entry);
     }
 
-    pub fn remove(&mut self, id: &str) -> Option<Entry> {
-        let idx = self.entries.iter().position(|e| e.id == id)?;
-        Some(self.entries.remove(idx))
+    /// Entries that are not archived.
+    pub fn active_entries(&self) -> impl Iterator<Item = &Entry> {
+        self.entries.iter().filter(|e| !e.is_archived())
+    }
+
+    /// Move an entry to the archive. Entries are never deleted: archived ones are hidden from
+    /// the normal views and left out of the security report, and can be restored at any time.
+    /// Returns `false` if there is no such entry.
+    pub fn archive(&mut self, id: &str) -> bool {
+        let Some(e) = self.get_mut(id) else { return false };
+        if !e.is_archived() {
+            e.archived_at = now_iso();
+            e.touch();
+        }
+        true
+    }
+
+    /// Bring an archived entry back. Returns `false` if there is no such entry.
+    pub fn restore(&mut self, id: &str) -> bool {
+        let Some(e) = self.get_mut(id) else { return false };
+        if e.is_archived() {
+            e.archived_at.clear();
+            e.touch();
+        }
+        true
     }
 
     // ---------------------------------------------------------------- folders & tags
 
-    /// Every folder (explicit, used by an entry, or a parent of one), sorted.
+    /// Every folder (explicit, used by an active entry, or a parent of one), sorted.
     pub fn all_folders(&self) -> Vec<String> {
         let mut found: Vec<String> = Vec::new();
-        for path in self.folders.iter().chain(self.entries.iter().map(|e| &e.folder)) {
+        for path in self.folders.iter().chain(self.active_entries().map(|e| &e.folder)) {
             for a in folder_ancestors(path) {
                 if !found.contains(&a) {
                     found.push(a);
@@ -663,9 +727,10 @@ impl Vault {
         moved
     }
 
+    /// Tags used by active entries, sorted.
     pub fn all_tags(&self) -> Vec<String> {
         let mut tags: Vec<String> = Vec::new();
-        for e in &self.entries {
+        for e in self.active_entries() {
             for t in &e.tags {
                 if !tags.iter().any(|x| fold(x) == fold(t)) {
                     tags.push(t.clone());
@@ -1000,6 +1065,49 @@ mod tests {
         assert_eq!(again.get(&id1).unwrap().tags, ["ssh", "production"]);
         assert_eq!(again.delete_tag("SSH"), 1);
         assert_eq!(again.get(&id1).unwrap().tags, ["production"]);
+    }
+
+    #[test]
+    fn archive_and_restore() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.pwm");
+        let (mut vault, _) = Vault::create(&path, "pw", &KdfParams::fast_for_tests()).unwrap();
+        let e = Entry { folder: "Old".into(), tags: vec!["gone".into()], ..Entry::new("Old site") };
+        let id = e.id.clone();
+        vault.add(e);
+        vault.add(Entry::new("Keep"));
+        assert!(vault.archive(&id));
+        assert!(!vault.archive("missing") && !vault.restore("missing"));
+        vault.save().unwrap();
+
+        let mut again = Vault::unlock(&path, "pw").unwrap();
+        assert_eq!(again.entries.len(), 2, "archived entries are kept");
+        assert!(again.get(&id).unwrap().is_archived());
+        assert_eq!(again.active_entries().count(), 1);
+        assert!(again.all_folders().is_empty() && again.all_tags().is_empty());
+        assert!(again.restore(&id));
+        assert!(!again.get(&id).unwrap().is_archived());
+        assert_eq!(again.all_folders(), ["Old"]);
+        assert!(!again.created().is_empty());
+    }
+
+    #[test]
+    fn inspect_without_unlocking() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("i.pwm");
+        let (mut vault, _) = Vault::create(&path, "pw", &KdfParams::fast_for_tests()).unwrap();
+        vault.add(Entry::new("x"));
+        vault.save().unwrap();
+        let raw = fs::read(&path).unwrap();
+        assert_eq!(inspect_container(&raw).unwrap(), [SLOT_MASTER, SLOT_RECOVERY]);
+        assert!(inspect_container(b"{}").is_err());
+        assert!(inspect_container(b"\xff").is_err());
+        let (entries, settings, folders) =
+            inspect_payload(br#"{"entries":[{"title":"t","folder":" a / b "}],"folders":["", "x"]}"#).unwrap();
+        assert_eq!(entries[0].folder, "a/b");
+        assert_eq!(settings, VaultSettings::default());
+        assert_eq!(folders, ["x"]);
+        assert!(inspect_payload(b"[]").is_err());
     }
 
     #[test]
