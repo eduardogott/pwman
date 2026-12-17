@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onMount } from "svelte";
   import * as A from "../lib/actions";
   import { MOD } from "../lib/format";
   import { ui } from "../lib/ui.svelte";
@@ -6,6 +7,11 @@
   import EntryList from "./EntryList.svelte";
   import Icon from "./Icon.svelte";
   import Sidebar from "./Sidebar.svelte";
+
+  // Ready to type a search right after unlocking (Enter or the down arrow moves into the list).
+  onMount(() => {
+    if (!ui.dialogs.length) document.getElementById("search")?.focus();
+  });
 </script>
 
 <div class="vault">

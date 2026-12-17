@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick } from "svelte";
   import { api, ApiError, errorMessage } from "../lib/api";
   import * as A from "../lib/actions";
   import { contextMenu, type MenuItem } from "../lib/menu.svelte";
@@ -14,6 +15,16 @@
 
   const info = $derived(ui.info!);
   const others = $derived(info.recent.filter((r) => r.path !== info.vault_path));
+  let root: HTMLDivElement;
+
+  // Put the cursor in the password field (or on the main button) whenever this screen appears.
+  $effect(() => {
+    void info.vault_path;
+    void info.vault_exists;
+    void tick().then(() => {
+      if (!ui.dialogs.length) root?.querySelector<HTMLElement>("[data-autofocus]")?.focus();
+    });
+  });
 
   async function unlock() {
     if (!password || busy) return;
@@ -57,7 +68,7 @@
   }
 </script>
 
-<div class="lock-screen">
+<div class="lock-screen" bind:this={root}>
   <div class="panel">
     <Logo size={76} />
     <h1>PwMan</h1>
