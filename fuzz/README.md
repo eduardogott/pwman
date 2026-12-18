@@ -38,3 +38,13 @@ CI (`.github/workflows/build.yml`, job `fuzz`) runs every target for a minute on
 
 - `text_fields`: a tag typed as `# #work` kept a `#` after cleaning, so cleaning it a second time gave a
   different tag. Fixed in `models::normalize_tags`; the input is `seeds/text_fields/regression-hash-space-tag`.
+- `text_fields` (found in CI): a date with a signed year such as `-2024-03-02T12:00` was accepted, but
+  can't be written as RFC 3339, so it was saved as an empty string. `models::parse_iso` now accepts only
+  years 1 to 9999; the input is `seeds/text_fields/regression-negative-year`.
+- `vault_contents`: an unknown number in the settings (as a newer version might write) changed in its
+  last digit each time the vault was saved, because serde_json's default float parsing isn't exact.
+  Fixed by enabling serde_json's `float_roundtrip` feature; the input is
+  `seeds/vault_contents/regression-float-roundtrip.json`.
+- `csv_import`: a row without a title whose website couldn't be parsed (`www.` followed by a tab) got a
+  title starting with a tab, which an export and re-import then trimmed away. `title_from_url` now trims;
+  the input is `seeds/csv_import/regression-url-title.csv`.

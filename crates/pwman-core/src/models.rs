@@ -22,8 +22,13 @@ pub fn format_iso(dt: OffsetDateTime) -> String {
     dt.format(&Rfc3339).unwrap_or_default()
 }
 
-/// Lenient ISO 8601 parsing. Values without a time zone are taken as UTC.
+/// Lenient ISO 8601 parsing. Values without a time zone are taken as UTC. Only years 1 to 9999
+/// (in UTC) are accepted, since those are the ones [`format_iso`] can write back.
 pub fn parse_iso(value: &str) -> Option<OffsetDateTime> {
+    parse_iso_any(value).filter(|dt| (1..=9999).contains(&dt.to_offset(UtcOffset::UTC).year()))
+}
+
+fn parse_iso_any(value: &str) -> Option<OffsetDateTime> {
     let value = value.trim();
     if value.is_empty() {
         return None;
@@ -442,6 +447,11 @@ mod tests {
         assert_eq!(format_iso(parse_iso("2024-01-02").unwrap()), "2024-01-02T00:00:00Z");
         assert_eq!(format_iso(parse_iso("2024-01-02T10:00:00.123456").unwrap()), "2024-01-02T10:00:00Z");
         assert!(parse_iso("yesterday").is_none());
+        // Found by fuzzing: years RFC 3339 can't write were accepted and then saved as "".
+        assert!(parse_iso("-2024-03-02T12:00").is_none());
+        assert!(parse_iso("+12024-03-02").is_none());
+        assert!(parse_iso("0001-01-01T00:30:00+01:00").is_none());
+        assert_eq!(format_iso(parse_iso("9999-12-31T23:59:59Z").unwrap()), "9999-12-31T23:59:59Z");
         let now = parse_iso("2024-01-12T09:00:00Z").unwrap();
         assert_eq!(age_in_days("2024-01-02T10:00:00Z", now), Some(9));
         assert_eq!(age_in_days("2030-01-01", now), Some(0));
@@ -457,6 +467,15 @@ mod tests {
         assert_eq!(s.auto_lock_minutes, 9);
         assert_eq!(s.backup_count, 10);
         assert_eq!(serde_json::to_value(&s).unwrap()["new_thing"], true);
+    }
+
+    #[test]
+    fn unknown_values_survive_saving() {
+        // Found by fuzzing: without exact float parsing, unknown numbers drifted on every save.
+        let mut s = VaultSettings::default();
+        s.extra.insert("future_option".into(), serde_json::json!(3.657777777777777e54_f64));
+        let again: VaultSettings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(s, again);
     }
 
     #[test]

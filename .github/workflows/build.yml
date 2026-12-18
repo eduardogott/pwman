@@ -111,8 +111,14 @@ jobs:
         id: build
         shell: pwsh
         run: |
-          npm run tauri build
-          if ($LASTEXITCODE -ne 0) { throw "tauri build failed" }
+          # The bundler downloads NSIS from GitHub, so a dropped connection gets two more tries.
+          for ($try = 1; $try -le 3; $try++) {
+            npm run tauri build
+            if ($LASTEXITCODE -eq 0) { break }
+            if ($try -eq 3) { throw "tauri build failed" }
+            "tauri build failed (attempt $try of 3), retrying in 20 s"
+            Start-Sleep -Seconds 20
+          }
           $version = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
           New-Item -ItemType Directory -Force dist-installer | Out-Null
           $setup = Get-ChildItem target\release\bundle\nsis\*-setup.exe | Select-Object -First 1

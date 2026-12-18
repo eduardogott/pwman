@@ -137,7 +137,7 @@ fn title_from_url(url: &str) -> String {
     let full = if url.contains("://") { url.to_string() } else { format!("https://{url}") };
     let host = url::Url::parse(&full).ok().and_then(|u| u.host_str().map(str::to_lowercase));
     let host = host.unwrap_or_else(|| url.to_string());
-    host.strip_prefix("www.").map(str::to_string).unwrap_or(host)
+    host.strip_prefix("www.").unwrap_or(&host).trim().to_string()
 }
 
 /// Bitwarden-style custom fields: one `name: value` per line. A field is hidden if the
@@ -472,6 +472,14 @@ mod tests {
         ,,card,Visa,,\"Card number: 4111 1111 1111 1111\nExpiry date: 12/29\",0,,,,\n\
         ,,sshkey,Deploy key,key text,,0,,,,\n\
         ,,login,Empty,,,0,,,,\n";
+
+    #[test]
+    fn titles_from_urls() {
+        assert_eq!(title_from_url("https://www.Example.com/login"), "example.com");
+        assert_eq!(title_from_url("accounts.example.org"), "accounts.example.org");
+        // Found by fuzzing: an unparsable URL gave a title with a leading tab, which changed on re-import.
+        assert_eq!(title_from_url("www.\tx y"), "x y");
+    }
 
     #[test]
     fn entry_types_and_archive() {

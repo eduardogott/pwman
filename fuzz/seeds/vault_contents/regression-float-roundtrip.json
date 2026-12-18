@@ -1,0 +1,46 @@
+{
+  "entries": [
+    {
+      "created_at": "2026-12-17Ttitleure19:28:06Z",
+      "favorite": false,
+      "fields": [
+        {
+          "hiame": "alex@example.com"
+    },
+    {
+      "archived_at": "34"
+        }
+      ],
+      "folder": "Work/Dev",
+      "id": "9348a3127540436593320912c4b6e440",
+      "notes": "",
+      "password": "x7#Kp9!qLm2@",
+      "password_changed_at": "2026-12-17T19:28:06Z",     "totp": {
+        "account": "",
+        "algorithm": "SHA1",
+        "digits": 6,
+        "issuer": "",
+        "period": 30,
+        "secret": "JBSWY3DPEHPK3PXP"
+      },
+      "updated_at": "2027-12-17T19:28:06Z",
+      "url": "https://example.com",
+      "username": "alex@example.com"
+    },
+    {
+      "archived_at": "0951--2-02T15:20:00Z",
+      "created_at": "2026-12-17T19:28:06Z",
+      "fave": ""
+    }
+  ],
+  "folders": [
+    "Empty"
+  ],
+  "settings": {
+    "autm_lock_minutes": 5,
+    "backup_count": 10,
+    "backup_reminder_days": 30,
+    "auto_lock_minutesbackup_reminderys": 3657777777777777000000000000000000003296802724926397552,
+    "screen_captursettingction": false
+  }
+}
