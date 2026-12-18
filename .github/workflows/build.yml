@@ -14,6 +14,46 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  version:
+    name: Version check
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.v.outputs.tag }}
+      release: ${{ steps.v.outputs.release }}
+    steps:
+      - uses: actions/checkout@v5
+      # A push to main whose version has no tag yet is a release: once the other jobs pass, the
+      # release job creates the tag and the GitHub Release. Pushing a matching tag also releases.
+      - name: Versions agree, and is this one released yet?
+        id: v
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+          npm=$(jq -r .version package.json)
+          lock=$(jq -r '.version + " " + .packages[""].version' package-lock.json)
+          tauri=$(jq -r .version src-tauri/tauri.conf.json)
+          echo "Cargo.toml $version, package.json $npm, package-lock.json $lock, tauri.conf.json $tauri"
+          if [ -z "$version" ] || [ "$npm" != "$version" ] || [ "$lock" != "$version $version" ] || [ "$tauri" != "$version" ]; then
+            echo "::error::Version numbers differ. Set the same version in Cargo.toml, package.json, package-lock.json and src-tauri/tauri.conf.json."
+            exit 1
+          fi
+          tag="v$version"
+          release=false
+          if [ "$GITHUB_REF" = "refs/tags/$tag" ]; then
+            release=true
+          elif [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            echo "::error::Tag $GITHUB_REF_NAME doesn't match the app version $version."
+            exit 1
+          elif [ "$GITHUB_REF" = refs/heads/main ] && [[ "$GITHUB_EVENT_NAME" =~ ^(push|workflow_dispatch)$ ]]; then
+            if [ -n "$(git ls-remote --tags origin "refs/tags/$tag")" ]; then
+              echo "$tag is already released."
+            else
+              release=true
+              echo "$tag isn't released yet: this run publishes it if all jobs pass."
+            fi
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "release=$release" >> "$GITHUB_OUTPUT"
+
   linux:
     name: Tests and self-test (Linux)
     runs-on: ubuntu-latest
@@ -153,23 +193,42 @@ jobs:
 
   release:
     name: GitHub release
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: [linux, windows, fuzz]
+    needs: [version, linux, windows, fuzz]
+    if: needs.version.outputs.release == 'true'
     runs-on: ubuntu-latest
+    concurrency:
+      group: release
+      cancel-in-progress: false
     permissions:
       contents: write
+    env:
+      TAG: ${{ needs.version.outputs.tag }}
     steps:
       - uses: actions/checkout@v5
       - name: Release notes
+        id: notes
         run: |
-          notes="docs/release-notes/${GITHUB_REF_NAME}.md"
-          if [ -f "$notes" ]; then cp "$notes" "$RUNNER_TEMP/notes.md"; else echo "PwMan ${GITHUB_REF_NAME}" > "$RUNNER_TEMP/notes.md"; fi
+          if [ "$GITHUB_REF_TYPE" = branch ] && [ -n "$(git ls-remote --tags origin "refs/tags/$TAG")" ]; then
+            echo "$TAG was released by another run in the meantime."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          notes="docs/release-notes/$TAG.md"
+          if [ -f "$notes" ]; then cp "$notes" "$RUNNER_TEMP/notes.md"; else echo "PwMan $TAG" > "$RUNNER_TEMP/notes.md"; fi
       - uses: actions/download-artifact@v5
+        if: steps.notes.outputs.skip != 'true'
         with:
           path: dist
           merge-multiple: true
+      # Creates the tag on this commit if it doesn't exist yet (a tag made with the workflow's
+      # token doesn't start another run).
       - uses: softprops/action-gh-release@v2
+        if: steps.notes.outputs.skip != 'true'
         with:
+          tag_name: ${{ env.TAG }}
+          target_commitish: ${{ github.sha }}
+          name: PwMan ${{ env.TAG }}
           files: dist/PwMan-Setup-*.exe
+          fail_on_unmatched_files: true
           body_path: ${{ runner.temp }}/notes.md
           generate_release_notes: true

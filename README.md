@@ -200,8 +200,21 @@ The GitHub Actions workflow (`.github/workflows/build.yml`) runs on every push. 
 formatting, runs clippy, the tests and `svelte-check`, and runs the self-test in a virtual display. On
 Windows it runs the tests, builds the app and the NSIS installer, runs the built `.exe`'s self-test, then
 installs it silently, runs the installed app's self-test and uninstalls it. A third job runs every fuzz target
-for a minute. To publish a release, push a tag such as `v0.2.0`: once all three jobs pass, the workflow
-creates a GitHub Release with the installer and the notes from `docs/release-notes/v0.2.0.md`.
+for a minute.
+
+### Releasing
+
+Releases are published from `main`. To release version `X.Y.Z`:
+
+1. Set the version in `Cargo.toml` (`[workspace.package]`), `src-tauri/tauri.conf.json`, `package.json` and
+   `package-lock.json` (`npm version X.Y.Z --no-git-tag-version` does the last two), then run `cargo check`
+   to update `Cargo.lock`. CI fails if the four numbers differ.
+2. Write the release notes in `docs/release-notes/vX.Y.Z.md`.
+3. Push to `main`.
+
+When `main` gets a version that has no tag yet, the workflow runs all three jobs and, if they pass, tags that
+commit `vX.Y.Z` and creates a GitHub Release with the installer and the notes. Pushing a `vX.Y.Z` tag
+yourself does the same (the tag must match the version).
 
 ## Project layout
 
