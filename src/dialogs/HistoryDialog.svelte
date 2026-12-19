@@ -6,6 +6,7 @@
   import { ui } from "../lib/ui.svelte";
   import Icon from "../components/Icon.svelte";
   import Modal from "../components/Modal.svelte";
+  import { t, tn } from "../lib/i18n.svelte";
 
   let { id, title, close }: { id: string; title: string; close: () => void } = $props();
 
@@ -44,26 +45,26 @@
   }
 </script>
 
-<Modal title="Password history - {title}" width={560} onclose={close}>
+<Modal title={t("Password history - {title}", { title })} width={560} onclose={close}>
   {#if loaded && items.length === 0}
-    <p class="muted empty">This entry has no older passwords yet. PwMan keeps the last 20 when you change a password.</p>
+    <p class="muted empty">{t("This entry has no older passwords yet. PwMan keeps the last 20 when you change a password.")}</p>
   {:else}
     <div class="list">
       {#each items as item (item.index)}
         <div class="row">
           <div class="when">
-            <span>Replaced {formatDateTime(item.changed_at)}</span>
-            <span class="hint">{item.length} characters</span>
+            <span>{t("Replaced {date}", { date: formatDateTime(item.changed_at) })}</span>
+            <span class="hint">{tn("{n} character", "{n} characters", item.length)}</span>
           </div>
           <span class="value mono selectable">{show ? (values[item.index] ?? "…") : "•".repeat(Math.min(item.length, 16))}</span>
-          <button class="icon-btn" title="Copy" onclick={() => copy(item.index)}><Icon name="copy" size={16} /></button>
+          <button class="icon-btn" title={t("Copy")} onclick={() => copy(item.index)}><Icon name="copy" size={16} /></button>
         </div>
       {/each}
     </div>
   {/if}
   {#snippet footer()}
-    {#if items.length}<label class="check show"><input type="checkbox" bind:checked={show} /> Show passwords</label>{/if}
-    <button class="btn primary" data-autofocus onclick={close}>Close</button>
+    {#if items.length}<label class="check show"><input type="checkbox" bind:checked={show} /> {t("Show passwords")}</label>{/if}
+    <button class="btn primary" data-autofocus onclick={close}>{t("Close")}</button>
   {/snippet}
 </Modal>
 

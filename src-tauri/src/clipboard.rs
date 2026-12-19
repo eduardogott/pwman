@@ -7,6 +7,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use pwman_core::tr;
 use sha2::{Digest, Sha256};
 
 #[derive(Default)]
@@ -30,7 +31,7 @@ impl Inner {
     fn board(&mut self) -> Result<&mut arboard::Clipboard, String> {
         if self.clipboard.is_none() {
             self.clipboard =
-                Some(arboard::Clipboard::new().map_err(|e| format!("The clipboard is not available: {e}"))?);
+                Some(arboard::Clipboard::new().map_err(|e| tr!("The clipboard is not available: {error}", error = e))?);
         }
         Ok(self.clipboard.as_mut().expect("just created"))
     }
@@ -52,7 +53,7 @@ impl ClipboardManager {
         };
         #[cfg(not(windows))]
         let result = board.set().text(text);
-        result.map_err(|e| format!("Couldn't copy to the clipboard: {e}"))?;
+        result.map_err(|e| tr!("Couldn't copy to the clipboard: {error}", error = e))?;
         inner.generation += 1;
         inner.ours = secret.then(|| digest(text));
         if secret && !clear_after.is_zero() {
@@ -92,7 +93,7 @@ impl ClipboardManager {
         match board.get_image() {
             Ok(img) => Ok(Some((img.width, img.height, img.bytes.into_owned()))),
             Err(arboard::Error::ContentNotAvailable) => Ok(None),
-            Err(e) => Err(format!("Couldn't read the clipboard: {e}")),
+            Err(e) => Err(tr!("Couldn't read the clipboard: {error}", error = e)),
         }
     }
 }

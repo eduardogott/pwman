@@ -33,10 +33,12 @@ use serde_json::{Map, Value};
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::crypto::{self, CryptoError, KdfParams, Key};
+use crate::i18n::tr;
 use crate::merge::{self, MergeSummary};
 use crate::models::{
     Entry, FOLDER_SEP, VaultSettings, fold, folder_ancestors, in_folder, normalize_folder, normalize_tags, now_iso,
 };
+use crate::tr;
 
 pub const FORMAT_NAME: &str = "pwman-vault";
 pub const FORMAT_VERSION: u32 = 2;
@@ -47,23 +49,26 @@ const PAYLOAD_AAD_PREFIX: &[u8] = b"pwman-vault:v2:";
 
 #[derive(Debug, thiserror::Error)]
 pub enum VaultError {
-    #[error("The master password is incorrect.")]
+    #[error("{}", tr("The master password is incorrect."))]
     WrongPassword,
-    #[error("The recovery key is incorrect.")]
+    #[error("{}", tr("The recovery key is incorrect."))]
     WrongRecoveryKey,
     #[error("{0}")]
     InvalidRecoveryKey(String),
     #[error("{0}")]
     Corrupt(String),
-    #[error("This vault was created by a newer version of PwMan. Please update PwMan.")]
+    #[error("{}", tr("This vault was created by a newer version of PwMan. Please update PwMan."))]
     NewerVersion,
     #[error(
-        "This vault was created by the old (Python) version of PwMan, whose file format is no \
-         longer supported. Open it with the old version, export your entries to CSV and import \
-         that file here."
+        "{}",
+        tr(
+            "This vault was created by the old (Python) version of PwMan, whose file format is no \
+            longer supported. Open it with the old version, export your entries to CSV and import \
+            that file here."
+        )
     )]
     LegacyFormat,
-    #[error("The vault is locked.")]
+    #[error("{}", tr("The vault is locked."))]
     Locked,
     #[error("{0}")]
     Invalid(String),
@@ -159,7 +164,7 @@ fn payload_aad(header_raw: &str) -> Vec<u8> {
 }
 
 fn map_kdf_error(e: CryptoError) -> VaultError {
-    VaultError::Corrupt(format!("The vault's key settings are invalid ({e})."))
+    VaultError::Corrupt(tr!("The vault's key settings are invalid ({error}).", error = e))
 }
 
 fn wrap_key(vault_key: &Key, secret: &str, slot_name: &str, vault_id: &str, kdf: &KdfParams) -> Result<Slot> {
@@ -176,7 +181,13 @@ fn wrap_key(vault_key: &Key, secret: &str, slot_name: &str, vault_id: &str, kdf:
 
 /// Check a slot's parameters and decode its salt, nonce and wrapped key.
 fn decode_slot(slot: &Slot, slot_name: &str) -> Result<(Vec<u8>, Vec<u8>, Vec<u8>)> {
-    let damaged = || VaultError::Corrupt(format!("The vault's {slot_name} key slot is damaged."));
+    let damaged = || {
+        VaultError::Corrupt(if slot_name == SLOT_RECOVERY {
+            tr!("The vault's recovery key slot is damaged.")
+        } else {
+            tr!("The vault's master password slot is damaged.")
+        })
+    };
     slot.kdf.validate().map_err(map_kdf_error)?;
     let salt = crypto::b64d(&slot.salt).map_err(|_| damaged())?;
     let nonce = crypto::b64d(&slot.nonce).map_err(|_| damaged())?;
@@ -196,7 +207,7 @@ fn unwrap_key(slot: &Slot, secret: &str, slot_name: &str, vault_id: &str) -> Res
             let bytes: [u8; crypto::KEY_LEN] = plain
                 .as_slice()
                 .try_into()
-                .map_err(|_| VaultError::Corrupt("The vault key has an invalid length.".into()))?;
+                .map_err(|_| VaultError::Corrupt(tr!("The vault key has an invalid length.")))?;
             Ok(Some(Zeroizing::new(bytes)))
         }
         Err(_) => Ok(None),
@@ -209,16 +220,16 @@ fn atomic_write(path: &Path, data: &[u8]) -> Result<()> {
     let file_name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let tmp = path.with_file_name(format!("{file_name}.tmp"));
     {
-        let mut fh = fs::File::create(&tmp).map_err(|e| VaultError::io("Couldn't write the vault file", e))?;
-        fh.write_all(data).map_err(|e| VaultError::io("Couldn't write the vault file", e))?;
-        fh.sync_all().map_err(|e| VaultError::io("Couldn't write the vault file", e))?;
+        let mut fh = fs::File::create(&tmp).map_err(|e| VaultError::io(tr!("Couldn't write the vault file"), e))?;
+        fh.write_all(data).map_err(|e| VaultError::io(tr!("Couldn't write the vault file"), e))?;
+        fh.sync_all().map_err(|e| VaultError::io(tr!("Couldn't write the vault file"), e))?;
     }
-    let check = fs::read(&tmp).map_err(|e| VaultError::io("Couldn't verify the vault file", e))?;
+    let check = fs::read(&tmp).map_err(|e| VaultError::io(tr!("Couldn't verify the vault file"), e))?;
     if check != data {
         let _ = fs::remove_file(&tmp);
-        return Err(VaultError::Invalid(
-            "The vault file could not be verified after writing; nothing was changed.".into(),
-        ));
+        return Err(VaultError::Invalid(tr!(
+            "The vault file could not be verified after writing; nothing was changed."
+        )));
     }
     let mut last_err = None;
     for attempt in 0..6u64 {
@@ -232,15 +243,15 @@ fn atomic_write(path: &Path, data: &[u8]) -> Result<()> {
         }
     }
     let _ = fs::remove_file(&tmp);
-    Err(VaultError::io("Couldn't replace the vault file", last_err.expect("at least one attempt")))
+    Err(VaultError::io(tr!("Couldn't replace the vault file"), last_err.expect("at least one attempt")))
 }
 
 fn read_doc(path: &Path) -> Result<(Header, Box<RawValue>, EncryptedPayload)> {
     let raw = fs::read(path).map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
-            VaultError::Invalid(format!("Vault file not found: {}", path.display()))
+            VaultError::Invalid(tr!("Vault file not found: {file}", file = path.display()))
         } else {
-            VaultError::io("Couldn't read the vault file", e)
+            VaultError::io(tr!("Couldn't read the vault file"), e)
         }
     })?;
     parse_doc(&raw)
@@ -248,17 +259,17 @@ fn read_doc(path: &Path) -> Result<(Header, Box<RawValue>, EncryptedPayload)> {
 
 /// Parse the vault container (everything outside the encrypted payload).
 fn parse_doc(raw: &[u8]) -> Result<(Header, Box<RawValue>, EncryptedPayload)> {
-    let not_a_vault = || VaultError::Corrupt("This file is not a PwMan vault (or it is damaged).".into());
+    let not_a_vault = || VaultError::Corrupt(tr!("This file is not a PwMan vault (or it is damaged)."));
     let probe: Probe = serde_json::from_slice(raw).map_err(|_| not_a_vault())?;
     if probe.format.as_ref().and_then(Value::as_str) != Some(FORMAT_NAME) {
-        return Err(VaultError::Corrupt("This file is not a PwMan vault.".into()));
+        return Err(VaultError::Corrupt(tr!("This file is not a PwMan vault.")));
     }
     let version = probe
         .version
         .as_ref()
         .and_then(Value::as_u64)
         .filter(|v| *v >= 1)
-        .ok_or_else(|| VaultError::Corrupt("The vault has an invalid version number.".into()))?;
+        .ok_or_else(|| VaultError::Corrupt(tr!("The vault has an invalid version number.")))?;
     if version > u64::from(FORMAT_VERSION) {
         return Err(VaultError::NewerVersion);
     }
@@ -266,21 +277,18 @@ fn parse_doc(raw: &[u8]) -> Result<(Header, Box<RawValue>, EncryptedPayload)> {
         return Err(VaultError::LegacyFormat);
     }
     let doc: DocIn = serde_json::from_slice(raw).map_err(|_| not_a_vault())?;
-    let header: Header = serde_json::from_str(doc.header.get())
-        .map_err(|_| VaultError::Corrupt("The vault header is damaged.".into()))?;
+    let header: Header =
+        serde_json::from_str(doc.header.get()).map_err(|_| VaultError::Corrupt(tr!("The vault header is damaged.")))?;
     Ok((header, doc.header, doc.payload))
 }
 
 fn decrypt_payload(key: &Key, header_raw: &str, payload: &EncryptedPayload) -> Result<PayloadIn> {
-    let damaged = || VaultError::Corrupt("The vault data section is damaged.".into());
+    let damaged = || VaultError::Corrupt(tr!("The vault data section is damaged."));
     let nonce = crypto::b64d(&payload.nonce).map_err(|_| damaged())?;
     let ciphertext = crypto::b64d(&payload.ciphertext).map_err(|_| damaged())?;
     let plaintext = crypto::decrypt(key, &nonce, &ciphertext, &payload_aad(header_raw)).map_err(|_| {
-        VaultError::Corrupt(
-            "The vault data failed its integrity check - the file is damaged or was modified. \
-             Try restoring a backup."
-                .into(),
-        )
+        VaultError::Corrupt(tr!("The vault data failed its integrity check - the file is damaged or was modified. \
+             Try restoring a backup."))
     })?;
     parse_payload(&plaintext)
 }
@@ -288,7 +296,7 @@ fn decrypt_payload(key: &Key, header_raw: &str, payload: &EncryptedPayload) -> R
 /// Parse decrypted vault contents and clean them up (entries, settings, folders).
 fn parse_payload(plaintext: &[u8]) -> Result<PayloadIn> {
     let mut parsed: PayloadIn = serde_json::from_slice(plaintext)
-        .map_err(|_| VaultError::Corrupt("The vault contents could not be read.".into()))?;
+        .map_err(|_| VaultError::Corrupt(tr!("The vault contents could not be read.")))?;
     for e in &mut parsed.entries {
         e.normalize();
     }
@@ -306,7 +314,7 @@ pub fn inspect_container(raw: &[u8]) -> Result<Vec<String>> {
     for (name, slot) in &header.slots {
         decode_slot(slot, name)?;
     }
-    let damaged = || VaultError::Corrupt("The vault data section is damaged.".into());
+    let damaged = || VaultError::Corrupt(tr!("The vault data section is damaged."));
     crypto::b64d(&payload.nonce).map_err(|_| damaged())?;
     crypto::b64d(&payload.ciphertext).map_err(|_| damaged())?;
     Ok(header.slots.keys().cloned().collect())
@@ -359,13 +367,13 @@ impl Vault {
     /// Create a new vault file. Returns the vault and its recovery key.
     pub fn create(path: &Path, master_password: &str, kdf: &KdfParams) -> Result<(Vault, Zeroizing<String>)> {
         if path.exists() {
-            return Err(VaultError::Invalid(format!("A file already exists at {}", path.display())));
+            return Err(VaultError::Invalid(tr!("A file already exists at {file}", file = path.display())));
         }
         if master_password.is_empty() {
-            return Err(VaultError::Invalid("The master password cannot be empty.".into()));
+            return Err(VaultError::Invalid(tr!("The master password cannot be empty.")));
         }
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-            fs::create_dir_all(parent).map_err(|e| VaultError::io("Couldn't create the vault folder", e))?;
+            fs::create_dir_all(parent).map_err(|e| VaultError::io(tr!("Couldn't create the vault folder"), e))?;
         }
         let vault_key = crypto::random_key();
         let recovery_key = crypto::generate_recovery_key();
@@ -390,10 +398,13 @@ impl Vault {
 
     fn open(path: &Path, secret: &str, slot_name: &str) -> Result<Vault> {
         let (header, header_raw, payload) = read_doc(path)?;
-        let slot = header
-            .slots
-            .get(slot_name)
-            .ok_or_else(|| VaultError::Corrupt(format!("The vault has no {slot_name} key slot.")))?;
+        let slot = header.slots.get(slot_name).ok_or_else(|| {
+            VaultError::Corrupt(if slot_name == SLOT_RECOVERY {
+                tr!("The vault has no recovery key slot.")
+            } else {
+                tr!("The vault has no master password slot.")
+            })
+        })?;
         let key = unwrap_key(slot, secret, slot_name, &header.vault_id)?.ok_or(if slot_name == SLOT_MASTER {
             VaultError::WrongPassword
         } else {
@@ -503,11 +514,11 @@ impl Vault {
         }
         if self.path.is_file() {
             let dir = self.backup_dir();
-            fs::create_dir_all(&dir).map_err(|e| VaultError::io("Couldn't create the backup folder", e))?;
+            fs::create_dir_all(&dir).map_err(|e| VaultError::io(tr!("Couldn't create the backup folder"), e))?;
             let (stem, suffix) = self.stem_and_suffix();
             let target = dir.join(format!("{stem}-{stamp}.{suffix}"));
             if !target.exists() {
-                fs::copy(&self.path, &target).map_err(|e| VaultError::io("Couldn't back up the vault", e))?;
+                fs::copy(&self.path, &target).map_err(|e| VaultError::io(tr!("Couldn't back up the vault"), e))?;
             }
             let backups = self.list_backups();
             let excess = backups.len().saturating_sub(self.settings.backup_count as usize);
@@ -542,7 +553,7 @@ impl Vault {
     /// Check that `data` decrypts back to what we hold in memory.
     fn verify_serialized(&self, data: &[u8]) -> Result<()> {
         let key = self.require_key()?;
-        let fail = || VaultError::Invalid("Internal error: vault verification failed; nothing was saved.".into());
+        let fail = || VaultError::Invalid(tr!("Internal error: vault verification failed; nothing was saved."));
         let doc: DocIn = serde_json::from_slice(data).map_err(|_| fail())?;
         let check = decrypt_payload(key, doc.header.get(), &doc.payload).map_err(|_| fail())?;
         if check.entries.len() != self.entries.len() {
@@ -599,7 +610,7 @@ impl Vault {
 
     pub fn change_master_password(&mut self, new_password: &str) -> Result<()> {
         if new_password.is_empty() {
-            return Err(VaultError::Invalid("The master password cannot be empty.".into()));
+            return Err(VaultError::Invalid(tr!("The master password cannot be empty.")));
         }
         let key = self.require_key()?.clone();
         let mut header = self.header.clone();

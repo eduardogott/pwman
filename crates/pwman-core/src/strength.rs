@@ -23,8 +23,10 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use time::OffsetDateTime;
 use zeroize::Zeroizing;
+use zxcvbn::feedback::{Suggestion, Warning};
 
 use crate::models::age_in_days;
+use crate::{tr, trn};
 
 pub const LABELS: [(u32, &str); 5] = [(80, "Strong"), (60, "Good"), (40, "Fair"), (20, "Weak"), (0, "Very weak")];
 /// The oldest passwords lose at most this fraction of their score.
@@ -47,6 +49,7 @@ pub struct StrengthReport {
     pub age_score: Option<u32>,
     pub age_days: Option<i64>,
     pub reused_count: usize,
+    /// In the interface language, like `feedback`. `label` stays in English (it is a key).
     pub crack_time: String,
     pub feedback: Vec<String>,
 }
@@ -77,9 +80,10 @@ fn interp(x: f64, points: &[(f64, f64)]) -> f64 {
 #[derive(Clone)]
 struct Analysis {
     guesses_log10: f64,
-    warning: Option<String>,
-    suggestions: Vec<String>,
-    crack_time: String,
+    warning: Option<Warning>,
+    suggestions: Vec<Suggestion>,
+    /// At 10^4 guesses per second (an offline attack on a slow hash).
+    crack_seconds: u64,
 }
 
 /// Keyed by a hash so the cache itself holds no plaintext. Cleared when the vault locks.
@@ -119,9 +123,9 @@ fn analyse(password: &str, user_inputs: &[&str]) -> Analysis {
     let feedback = result.feedback();
     let analysis = Analysis {
         guesses_log10: result.guesses_log10(),
-        warning: feedback.and_then(|f| f.warning()).map(|w| w.to_string()),
-        suggestions: feedback.map(|f| f.suggestions().iter().map(ToString::to_string).collect()).unwrap_or_default(),
-        crack_time: result.crack_times().offline_slow_hashing_1e4_per_second().to_string(),
+        warning: feedback.and_then(|f| f.warning()),
+        suggestions: feedback.map(|f| f.suggestions().to_vec()).unwrap_or_default(),
+        crack_seconds: std::time::Duration::from(result.crack_times().offline_slow_hashing_1e4_per_second()).as_secs(),
     };
     if let Ok(mut c) = cache().lock() {
         if c.len() > CACHE_LIMIT {
@@ -130,6 +134,75 @@ fn analyse(password: &str, user_inputs: &[&str]) -> Analysis {
         c.insert(key, analysis.clone());
     }
     analysis
+}
+
+fn warning_text(w: Warning) -> String {
+    match w {
+        Warning::StraightRowsOfKeysAreEasyToGuess => tr!("Straight rows of keys are easy to guess."),
+        Warning::ShortKeyboardPatternsAreEasyToGuess => tr!("Short keyboard patterns are easy to guess."),
+        Warning::RepeatsLikeAaaAreEasyToGuess => tr!("Repeats like “aaa” are easy to guess."),
+        Warning::RepeatsLikeAbcAbcAreOnlySlightlyHarderToGuess => {
+            tr!("Repeats like “abcabcabc” are only slightly harder to guess than “abc”.")
+        }
+        Warning::ThisIsATop10Password => tr!("This is a top-10 common password."),
+        Warning::ThisIsATop100Password => tr!("This is a top-100 common password."),
+        Warning::ThisIsACommonPassword => tr!("This is a very common password."),
+        Warning::ThisIsSimilarToACommonlyUsedPassword => tr!("This is similar to a commonly used password."),
+        Warning::SequencesLikeAbcAreEasyToGuess => tr!("Sequences like abc or 6543 are easy to guess."),
+        Warning::RecentYearsAreEasyToGuess => tr!("Recent years are easy to guess."),
+        Warning::AWordByItselfIsEasyToGuess => tr!("A word by itself is easy to guess."),
+        Warning::DatesAreOftenEasyToGuess => tr!("Dates are often easy to guess."),
+        Warning::NamesAndSurnamesByThemselvesAreEasyToGuess => {
+            tr!("Names and surnames by themselves are easy to guess.")
+        }
+        Warning::CommonNamesAndSurnamesAreEasyToGuess => tr!("Common names and surnames are easy to guess."),
+    }
+}
+
+fn suggestion_text(s: Suggestion) -> String {
+    match s {
+        Suggestion::UseAFewWordsAvoidCommonPhrases => tr!("Use a few words, avoid common phrases."),
+        Suggestion::NoNeedForSymbolsDigitsOrUppercaseLetters => {
+            tr!("No need for symbols, digits, or uppercase letters.")
+        }
+        Suggestion::AddAnotherWordOrTwo => tr!("Add another word or two. Uncommon words are better."),
+        Suggestion::CapitalizationDoesntHelpVeryMuch => tr!("Capitalization doesn't help very much."),
+        Suggestion::AllUppercaseIsAlmostAsEasyToGuessAsAllLowercase => {
+            tr!("All-uppercase is almost as easy to guess as all-lowercase.")
+        }
+        Suggestion::ReversedWordsArentMuchHarderToGuess => tr!("Reversed words aren't much harder to guess."),
+        Suggestion::PredictableSubstitutionsDontHelpVeryMuch => {
+            tr!("Predictable substitutions like “@” instead of “a” don't help very much.")
+        }
+        Suggestion::UseALongerKeyboardPatternWithMoreTurns => tr!("Use a longer keyboard pattern with more turns."),
+        Suggestion::AvoidRepeatedWordsAndCharacters => tr!("Avoid repeated words and characters."),
+        Suggestion::AvoidSequences => tr!("Avoid sequences."),
+        Suggestion::AvoidRecentYears => tr!("Avoid recent years."),
+        Suggestion::AvoidYearsThatAreAssociatedWithYou => tr!("Avoid years that are associated with you."),
+        Suggestion::AvoidDatesAndYearsThatAreAssociatedWithYou => {
+            tr!("Avoid dates and years that are associated with you.")
+        }
+    }
+}
+
+/// "less than a second", "3 hours", "centuries" (the same steps as zxcvbn).
+pub fn crack_time_text(seconds: u64) -> String {
+    const MINUTE: u64 = 60;
+    const HOUR: u64 = MINUTE * 60;
+    const DAY: u64 = HOUR * 24;
+    const MONTH: u64 = DAY * 31;
+    const YEAR: u64 = MONTH * 12;
+    const CENTURY: u64 = YEAR * 100;
+    match seconds {
+        0 => tr!("less than a second"),
+        s if s < MINUTE => trn!("{n} second", "{n} seconds", s),
+        s if s < HOUR => trn!("{n} minute", "{n} minutes", s / MINUTE),
+        s if s < DAY => trn!("{n} hour", "{n} hours", s / HOUR),
+        s if s < MONTH => trn!("{n} day", "{n} days", s / DAY),
+        s if s < YEAR => trn!("{n} month", "{n} months", s / MONTH),
+        s if s < CENTURY => trn!("{n} year", "{n} years", s / YEAR),
+        _ => tr!("centuries"),
+    }
 }
 
 // --------------------------------------------------------------------------- sub-scores
@@ -250,7 +323,7 @@ pub fn evaluate(password: &str, ctx: &Context<'_>) -> StrengthReport {
             age_days: None,
             reused_count: ctx.reused_count,
             crack_time: String::new(),
-            feedback: vec!["No password set.".into()],
+            feedback: vec![tr!("No password set.")],
         };
     }
     let inputs: Vec<&str> = ctx.user_inputs.iter().copied().filter(|u| !u.is_empty()).collect();
@@ -271,39 +344,42 @@ pub fn evaluate(password: &str, ctx: &Context<'_>) -> StrengthReport {
     let score = round(score);
 
     let mut feedback: Vec<String> = Vec::new();
-    if let Some(w) = &result.warning {
-        feedback.push(format!("{}.", w.trim_end_matches('.')));
+    if let Some(w) = result.warning {
+        feedback.push(warning_text(w));
     }
     if ctx.reused_count > 0 {
-        let others = if ctx.reused_count == 1 { "entry" } else { "entries" };
-        feedback.push(format!("Reused in {} other {others} - use a unique password per site.", ctx.reused_count));
+        feedback.push(trn!(
+            "Reused in {n} other entry - use a unique password per site.",
+            "Reused in {n} other entries - use a unique password per site.",
+            ctx.reused_count
+        ));
     }
     if password.chars().count() < 12 {
-        feedback.push("Use at least 12 characters (16+ is better).".into());
+        feedback.push(tr!("Use at least 12 characters (16+ is better)."));
     }
     let classes = character_classes(password);
-    let missing: Vec<&str> = [
-        (classes.lower, "lower-case letters"),
-        (classes.upper, "upper-case letters"),
-        (classes.digits, "numbers"),
-        (classes.symbols, "symbols"),
+    let missing: Vec<String> = [
+        (classes.lower, tr!("lower-case letters")),
+        (classes.upper, tr!("upper-case letters")),
+        (classes.digits, tr!("numbers")),
+        (classes.symbols, tr!("symbols")),
     ]
-    .iter()
+    .into_iter()
     .filter(|(present, _)| !present)
-    .map(|(_, name)| *name)
+    .map(|(_, name)| name)
     .collect();
     if !missing.is_empty() && s_strength < 90 {
-        feedback.push(format!("Add {}.", missing.join(", ")));
+        feedback.push(tr!("Add {kinds}.", kinds = missing.join(", ")));
     }
     if let (Some(_), Some(d)) = (s_age, days)
         && d >= i64::from(ctx.max_age_days)
     {
-        feedback.push(format!("Password is {d} days old - consider changing it."));
+        feedback.push(tr!("Password is {days} days old - consider changing it.", days = d));
     }
     if s_strength < 80 {
-        for s in &result.suggestions {
-            if !feedback.contains(s) {
-                feedback.push(s.clone());
+        for s in result.suggestions.iter().map(|s| suggestion_text(*s)) {
+            if !feedback.contains(&s) {
+                feedback.push(s);
             }
         }
     }
@@ -318,7 +394,7 @@ pub fn evaluate(password: &str, ctx: &Context<'_>) -> StrengthReport {
         age_score: s_age,
         age_days: days,
         reused_count: ctx.reused_count,
-        crack_time: result.crack_time,
+        crack_time: crack_time_text(result.crack_seconds),
         feedback,
     }
 }

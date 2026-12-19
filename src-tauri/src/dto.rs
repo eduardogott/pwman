@@ -4,9 +4,10 @@
 use std::collections::{HashMap, HashSet};
 
 use pwman_core::analysis::{self, SecurityReport};
+use pwman_core::i18n::tr;
 use pwman_core::models::{CustomField, Entry, TotpConfig, VaultSettings, age_in_days, in_folder, parse_iso};
 use pwman_core::strength::StrengthReport;
-use pwman_core::{Vault, totp};
+use pwman_core::{Vault, totp, tr, trn};
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 
@@ -447,7 +448,7 @@ pub fn report_view(vault: &Vault) -> ReportView {
         .iter()
         .filter_map(|id| {
             let r = report.reports.get(id)?;
-            item(id, format!("{} ({}/100)", r.label, r.quality))
+            item(id, tr!("{label} ({quality}/100)", label = tr(&r.label), quality = r.quality))
         })
         .collect();
     weak.sort_by_key(|i| i.quality);
@@ -461,26 +462,29 @@ pub fn report_view(vault: &Vault) -> ReportView {
                 .filter(|o| o.id != *id && o.password == me.password)
                 .map(|o| o.title.as_str())
                 .collect();
-            let mut text = others.iter().take(3).copied().collect::<Vec<_>>().join(", ");
-            if others.len() > 3 {
-                text.push_str(&format!(" and {} more", others.len() - 3));
-            }
-            item(id, format!("Also used by {text}"))
+            let titles = others.iter().take(3).copied().collect::<Vec<_>>().join(", ");
+            let text = if others.len() > 3 {
+                tr!("Also used by {titles} and {n} more", titles = titles, n = others.len() - 3)
+            } else {
+                tr!("Also used by {titles}", titles = titles)
+            };
+            item(id, text)
         })
         .collect();
-    let mut old: Vec<ReportItem> = report
+    let mut old: Vec<(i64, ReportItem)> = report
         .old
         .iter()
         .filter_map(|id| {
             let days = report.reports.get(id)?.age_days?;
-            item(id, format!("{days} days old"))
+            Some((days, item(id, trn!("{n} day old", "{n} days old", days))?))
         })
         .collect();
-    old.sort_by_key(|i| std::cmp::Reverse(i.detail.split(' ').next().and_then(|d| d.parse::<i64>().ok()).unwrap_or(0)));
+    old.sort_by_key(|(days, _)| std::cmp::Reverse(*days));
+    let old: Vec<ReportItem> = old.into_iter().map(|(_, i)| i).collect();
     let without_2fa = report
         .without_2fa
         .iter()
-        .filter_map(|id| item(id, "Turn on 2FA on the website if it's offered".into()))
+        .filter_map(|id| item(id, tr!("Turn on 2FA on the website if it's offered")))
         .collect();
     ReportView {
         overall: report.overall,

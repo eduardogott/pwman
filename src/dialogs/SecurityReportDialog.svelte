@@ -1,7 +1,8 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { api } from "../lib/api";
-  import { avatarColor, avatarLetter, plural, strengthVar } from "../lib/format";
+  import { avatarColor, avatarLetter, strengthLabel, strengthVar } from "../lib/format";
+  import { t, tn } from "../lib/i18n.svelte";
   import type { ReportItem, ReportView } from "../lib/types";
   import { ui } from "../lib/ui.svelte";
   import Icon from "../components/Icon.svelte";
@@ -14,17 +15,17 @@
   let report = $state<ReportView | null>(null);
   let tab = $state<Tab>("weak");
 
-  const tabs: { key: Tab; label: string; icon: string; empty: string }[] = [
-    { key: "weak", label: "Weak", icon: "alert", empty: "No weak passwords. Nice work!" },
-    { key: "reused", label: "Reused", icon: "repeat", empty: "Every password is unique. Nice work!" },
-    { key: "old", label: "Old", icon: "clock", empty: "No old passwords." },
-    { key: "without_2fa", label: "Without 2FA", icon: "shield", empty: "Every entry has a 2FA code." },
-  ];
+  const tabs: { key: Tab; label: string; icon: string; empty: string }[] = $derived([
+    { key: "weak", label: t("Weak"), icon: "alert", empty: t("No weak passwords. Nice work!") },
+    { key: "reused", label: t("Reused"), icon: "repeat", empty: t("Every password is unique. Nice work!") },
+    { key: "old", label: t("Old"), icon: "clock", empty: t("No old passwords.") },
+    { key: "without_2fa", label: t("Without 2FA"), icon: "shield", empty: t("Every entry has a 2FA code.") },
+  ]);
 
   onMount(async () => {
     try {
       report = await api.securityReport();
-      tab = tabs.find((t) => report![t.key].length > 0)?.key ?? "weak";
+      tab = tabs.find((x) => report![x.key].length > 0)?.key ?? "weak";
     } catch (e) {
       ui.error(e);
       close();
@@ -34,9 +35,10 @@
   const items = $derived<ReportItem[]>(report ? report[tab] : []);
 
   function summary(r: ReportView): string {
-    if (r.rated === 0) return "Add some passwords to see how safe they are.";
-    if (r.issue_count === 0) return `All ${plural(r.rated, "password")} look good.`;
-    return `${plural(r.issue_count, "issue")} found in ${plural(r.rated, "password")}.`;
+    if (r.rated === 0) return t("Add some passwords to see how safe they are.");
+    if (r.issue_count === 0) return tn("Your password looks good.", "All {n} passwords look good.", r.rated);
+    const passwords = tn("{n} password", "{n} passwords", r.rated);
+    return tn("{n} issue found in {passwords}.", "{n} issues found in {passwords}.", r.issue_count, { passwords });
   }
 
   function open(id: string) {
@@ -47,34 +49,34 @@
   }
 </script>
 
-<Modal title="Security report" width={680} onclose={close} closeOnBackdrop>
+<Modal title={t("Security report")} width={680} onclose={close} closeOnBackdrop>
   {#if report}
     <div class="head">
       <ScoreRing score={report.overall} size={78} stroke={7} />
       <div>
-        <h3>Overall security</h3>
+        <h3>{t("Overall security")}</h3>
         <p class="muted">{summary(report)}</p>
         <p class="hint">
-          Each password is scored from its strength, length, character variety and age{report.max_age_days
-            ? ` (change recommended after ${report.max_age_days} days)`
-            : ""}. Reused passwords lose points.
+          {report.max_age_days
+            ? t("Each password is scored from its strength, length, character variety and age (change recommended after {n} days). Reused passwords lose points.", { n: report.max_age_days })
+            : t("Each password is scored from its strength, length and character variety. Reused passwords lose points.")}
         </p>
       </div>
     </div>
 
     <div class="tabs" role="tablist">
-      {#each tabs as t (t.key)}
-        <button role="tab" aria-selected={tab === t.key} class:active={tab === t.key} onclick={() => (tab = t.key)}>
-          <Icon name={t.icon} size={15} />
-          {t.label}
-          <span class="count" class:zero={report[t.key].length === 0 || t.key === "without_2fa"}>{report[t.key].length}</span>
+      {#each tabs as x (x.key)}
+        <button role="tab" aria-selected={tab === x.key} class:active={tab === x.key} onclick={() => (tab = x.key)}>
+          <Icon name={x.icon} size={15} />
+          {x.label}
+          <span class="count" class:zero={report[x.key].length === 0 || x.key === "without_2fa"}>{report[x.key].length}</span>
         </button>
       {/each}
     </div>
 
     <div class="list">
       {#if items.length === 0}
-        <p class="empty muted"><Icon name="check" size={18} /> {tabs.find((t) => t.key === tab)?.empty}</p>
+        <p class="empty muted"><Icon name="check" size={18} /> {tabs.find((x) => x.key === tab)?.empty}</p>
       {:else}
         {#each items as item (item.id)}
           <button class="item" onclick={() => open(item.id)}>
@@ -84,7 +86,7 @@
               <span class="sub">{item.username || "-"}{item.detail ? ` · ${item.detail}` : ""}</span>
             </span>
             {#if tab !== "without_2fa"}
-              <span class="label" style="color: {strengthVar(item.label)}">{item.label} · {item.score}</span>
+              <span class="label" style="color: {strengthVar(item.label)}">{strengthLabel(item.label)} · {item.score}</span>
             {/if}
             <Icon name="chevron-right" size={16} />
           </button>
@@ -92,10 +94,10 @@
       {/if}
     </div>
   {:else}
-    <p class="muted loading">Checking your passwords…</p>
+    <p class="muted loading">{t("Checking your passwords…")}</p>
   {/if}
   {#snippet footer()}
-    <button class="btn primary" data-autofocus onclick={close}>Close</button>
+    <button class="btn primary" data-autofocus onclick={close}>{t("Close")}</button>
   {/snippet}
 </Modal>
 

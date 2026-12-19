@@ -1,5 +1,7 @@
 // Mirrors the Rust DTOs in src-tauri/src/dto.rs and commands.rs.
 
+import type { Language, LanguageSetting } from "./i18n.svelte";
+
 export type Theme = "system" | "light" | "dark";
 export type StrengthLabel = "Empty" | "Very weak" | "Weak" | "Fair" | "Good" | "Strong";
 
@@ -45,6 +47,9 @@ export interface AppInfo {
   vault_exists: boolean;
   recent: RecentVault[];
   theme: Theme;
+  /** The language in use. */
+  language: Language;
+  language_setting: LanguageSetting;
   unlocked: boolean;
   data_dir: string;
   portable: boolean;

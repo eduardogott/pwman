@@ -1,23 +1,24 @@
 <script lang="ts">
+  import { t } from "../lib/i18n.svelte";
   import { ui } from "../lib/ui.svelte";
   import Icon from "./Icon.svelte";
 </script>
 
 <div class="toasts" aria-live="polite">
-  {#each ui.toasts as t (t.id)}
-    <div class="toast" class:error={t.kind === "error"} role={t.kind === "error" ? "alert" : "status"}>
-      <Icon name={t.kind === "error" ? "alert" : "check"} size={16} />
-      <span>{t.message}</span>
-      {#if t.action}
-        {@const action = t.action}
+  {#each ui.toasts as toast (toast.id)}
+    <div class="toast" class:error={toast.kind === "error"} role={toast.kind === "error" ? "alert" : "status"}>
+      <Icon name={toast.kind === "error" ? "alert" : "check"} size={16} />
+      <span>{toast.message}</span>
+      {#if toast.action}
+        {@const action = toast.action}
         <button
           class="action"
           onclick={() => {
-            ui.dismissToast(t.id);
+            ui.dismissToast(toast.id);
             action.run();
           }}>{action.label}</button>
       {/if}
-      <button class="close" title="Dismiss" onclick={() => ui.dismissToast(t.id)}><Icon name="x" size={14} /></button>
+      <button class="close" title={t("Dismiss")} onclick={() => ui.dismissToast(toast.id)}><Icon name="x" size={14} /></button>
     </div>
   {/each}
 </div>

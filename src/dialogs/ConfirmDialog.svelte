@@ -1,11 +1,12 @@
 <script lang="ts">
   import Modal from "../components/Modal.svelte";
+  import { t } from "../lib/i18n.svelte";
 
   let {
     title,
     message,
-    confirmLabel = "OK",
-    cancelLabel = "Cancel",
+    confirmLabel = t("OK"),
+    cancelLabel = t("Cancel"),
     danger = false,
     close,
   }: {

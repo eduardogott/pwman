@@ -29,6 +29,7 @@ pub fn show_main_window(app: &AppHandle) {
 fn main() {
     let self_test = selftest::from_args();
     let config = AppConfig::load();
+    commands::apply_language(&config);
 
     let mut builder = tauri::Builder::default();
     if self_test.is_none() {
@@ -59,6 +60,7 @@ fn main() {
             commands::app_info,
             commands::app_ready,
             commands::set_theme,
+            commands::set_language,
             commands::activity,
             commands::lock,
             commands::quit,

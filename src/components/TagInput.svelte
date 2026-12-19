@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from "../lib/i18n.svelte";
   import Icon from "./Icon.svelte";
 
   let {
@@ -44,14 +45,14 @@
   {#each tags as tag, i (tag)}
     <span class="tag">
       {tag}
-      <button type="button" tabindex="-1" title="Remove {tag}" onclick={() => remove(i)}><Icon name="x" size={12} stroke={2.4} /></button>
+      <button type="button" tabindex="-1" title={t("Remove {tag}", { tag })} onclick={() => remove(i)}><Icon name="x" size={12} stroke={2.4} /></button>
     </span>
   {/each}
   <input
     {id}
     bind:value={text}
     list={listId}
-    placeholder={tags.length ? "" : "Add tags…"}
+    placeholder={tags.length ? "" : t("Add tags…")}
     spellcheck="false"
     {onkeydown}
     oninput={(e) => {

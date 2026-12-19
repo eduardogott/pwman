@@ -5,6 +5,7 @@ use std::sync::OnceLock;
 use serde::{Deserialize, Serialize};
 
 use crate::crypto::{random_below, shuffle};
+use crate::tr;
 
 pub const LOWER: &str = "abcdefghijklmnopqrstuvwxyz";
 pub const UPPER: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
@@ -98,19 +99,28 @@ impl GeneratorOptions {
         let mut problems = Vec::new();
         let pools = self.pools();
         if pools.is_empty() {
-            problems.push("Select at least one character type.".to_string());
+            problems.push(tr!("Select at least one character type."));
         }
         if !(MIN_LENGTH..=MAX_LENGTH).contains(&self.length) {
-            problems.push(format!("Length must be between {MIN_LENGTH} and {MAX_LENGTH}."));
+            problems.push(tr!("Length must be between {min} and {max}.", min = MIN_LENGTH, max = MAX_LENGTH));
         }
         for p in &pools {
             if p.chars.is_empty() {
-                problems.push(format!("No {} characters left after exclusions.", p.name));
+                problems.push(match p.name {
+                    "lower" => tr!("No lower-case letters left after exclusions."),
+                    "upper" => tr!("No upper-case letters left after exclusions."),
+                    "digits" => tr!("No numbers left after exclusions."),
+                    _ => tr!("No symbols left after exclusions."),
+                });
             }
         }
         let total_min: u32 = pools.iter().map(|p| p.minimum).sum();
         if total_min > self.length {
-            problems.push(format!("The minimum counts add up to {total_min}, more than the length ({}).", self.length));
+            problems.push(tr!(
+                "The minimum counts add up to {total}, more than the length ({length}).",
+                total = total_min,
+                length = self.length
+            ));
         }
         problems
     }
@@ -184,7 +194,7 @@ impl PassphraseOptions {
 
 pub fn generate_passphrase(options: &PassphraseOptions) -> Result<String, String> {
     if !(MIN_WORDS..=MAX_WORDS).contains(&options.words) {
-        return Err(format!("Use between {MIN_WORDS} and {MAX_WORDS} words."));
+        return Err(tr!("Use between {min} and {max} words.", min = MIN_WORDS, max = MAX_WORDS));
     }
     let list = wordlist();
     let mut words: Vec<String> = (0..options.words)

@@ -3,6 +3,7 @@
   import { ui } from "../lib/ui.svelte";
   import MasterPasswordFields from "../components/MasterPasswordFields.svelte";
   import Modal from "../components/Modal.svelte";
+  import { t } from "../lib/i18n.svelte";
   import PasswordInput from "../components/PasswordInput.svelte";
 
   let { close }: { close: () => void } = $props();
@@ -20,7 +21,7 @@
     try {
       await api.changeMasterPassword(current, password);
       current = password = "";
-      ui.toast("Master password changed.");
+      ui.toast(t("Master password changed."));
       close();
     } catch (e) {
       error = errorMessage(e);
@@ -30,19 +31,19 @@
   }
 </script>
 
-<Modal title="Change master password" width={500} onclose={close} {busy}>
+<Modal title={t("Change master password")} width={500} onclose={close} {busy}>
   <div class="current">
-    <label class="field-label" for="cp-current">Current master password</label>
+    <label class="field-label" for="cp-current">{t("Current master password")}</label>
     <PasswordInput id="cp-current" bind:value={current} autofocus large invalid={error !== null && !valid} />
   </div>
-  <MasterPasswordFields bind:password bind:valid label="New master password" autofocus={false} onenter={save} />
+  <MasterPasswordFields bind:password bind:valid replacing autofocus={false} onenter={save} />
   <p class="hint note">
-    Your recovery key keeps working. Encrypted backups made before this change still open with the old password.
+    {t("Your recovery key keeps working. Encrypted backups made before this change still open with the old password.")}
   </p>
   {#if error}<p class="error-text">{error}</p>{/if}
   {#snippet footer()}
-    <button class="btn" onclick={close} disabled={busy}>Cancel</button>
-    <button class="btn primary" onclick={save} disabled={!valid || !current || busy}>{busy ? "Saving…" : "Change password"}</button>
+    <button class="btn" onclick={close} disabled={busy}>{t("Cancel")}</button>
+    <button class="btn primary" onclick={save} disabled={!valid || !current || busy}>{busy ? t("Saving…") : t("Change password")}</button>
   {/snippet}
 </Modal>
 

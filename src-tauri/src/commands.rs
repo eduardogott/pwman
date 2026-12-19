@@ -9,11 +9,12 @@ use std::time::Duration;
 use pwman_core::config;
 use pwman_core::crypto::KdfParams;
 use pwman_core::generator::{self, GeneratorOptions, PassphraseOptions};
+use pwman_core::i18n::{self, Language, tr};
 use pwman_core::merge::MergeSummary;
 use pwman_core::models::{CustomField, Entry, format_iso, normalize_template, now_iso};
 use pwman_core::strength::{self, Context, StrengthReport};
 use pwman_core::vault::FILE_SUFFIX;
-use pwman_core::{Vault, VaultError, csv_io, templates, totp};
+use pwman_core::{Vault, VaultError, csv_io, templates, totp, tr, trn};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_dialog::{DialogExt, FileDialogBuilder};
@@ -58,9 +59,10 @@ impl From<VaultError> for CmdError {
 pub type CmdResult<T> = Result<T, CmdError>;
 
 fn save_failed(e: VaultError) -> CmdError {
-    CmdError::from(format!(
-        "Your changes could not be saved to disk: {e}\n\nThey are kept in memory - fix the problem and make \
-         another change to retry, or save a backup copy from the File menu."
+    CmdError::from(tr!(
+        "Your changes could not be saved to disk: {error}\n\nThey are kept in memory - fix the problem and make \
+         another change to retry, or save a backup copy from the File menu.",
+        error = e
     ))
 }
 
@@ -100,18 +102,18 @@ fn clear_seconds(inner: &Inner) -> u32 {
 
 fn copy_message(what: &str, secret: bool, seconds: u32) -> String {
     if secret && seconds > 0 {
-        format!("{what} copied - clipboard clears in {seconds} s")
+        tr!("{what} copied - clipboard clears in {seconds} s", what = what, seconds = seconds)
     } else {
-        format!("{what} copied")
+        tr!("{what} copied", what = what)
     }
 }
 
 pub fn master_password_problem(password: &str) -> Option<String> {
     if password.chars().count() < MIN_MASTER_LENGTH {
-        return Some(format!("The master password must have at least {MIN_MASTER_LENGTH} characters."));
+        return Some(tr!("The master password must have at least {n} characters.", n = MIN_MASTER_LENGTH));
     }
     if strength::evaluate_password(password).quality < MIN_MASTER_QUALITY {
-        return Some("This master password is too easy to guess. Make it longer or less predictable.".into());
+        return Some(tr!("This master password is too easy to guess. Make it longer or less predictable."));
     }
     None
 }
@@ -147,7 +149,7 @@ fn mutate(state: &AppState, f: impl FnOnce(&mut Vault) -> CmdResult<()>) -> CmdR
 }
 
 fn entry<'a>(vault: &'a Vault, id: &str) -> CmdResult<&'a Entry> {
-    vault.get(id).ok_or_else(|| CmdError::from("That entry no longer exists."))
+    vault.get(id).ok_or_else(|| CmdError::from(tr!("That entry no longer exists.")))
 }
 
 // --------------------------------------------------------------------------- app
@@ -175,6 +177,10 @@ pub struct AppInfo {
     pub vault_exists: bool,
     pub recent: Vec<RecentVault>,
     pub theme: String,
+    /// The interface language in use: `en` or `pt-BR`.
+    pub language: &'static str,
+    /// The setting: `system`, `en` or `pt-BR`.
+    pub language_setting: String,
     pub unlocked: bool,
     pub data_dir: String,
     /// Running from a folder with `portable.txt` next to `PwMan.exe`.
@@ -210,6 +216,8 @@ fn app_info_from(state: &AppState) -> AppInfo {
             .map(|p| RecentVault { path: p.to_string_lossy().into_owned(), name: stem(p), exists: p.is_file() })
             .collect(),
         theme: inner.config.theme.clone(),
+        language: i18n::language().code(),
+        language_setting: inner.config.language.clone(),
         unlocked: inner.vault.is_some(),
         data_dir: config::data_dir().to_string_lossy().into_owned(),
         portable: config::portable_root().is_some(),
@@ -237,12 +245,33 @@ pub fn app_ready(app: AppHandle) {
 #[tauri::command(async)]
 pub fn set_theme(state: State<'_, AppState>, theme: String) -> CmdResult<()> {
     if !["system", "light", "dark"].contains(&theme.as_str()) {
-        return Err("Unknown theme.".into());
+        return Err(tr!("Unknown theme.").into());
     }
     let mut inner = state.lock();
     inner.config.theme = theme;
     inner.save_config();
     Ok(())
+}
+
+/// Use the configured language (or the system's) for messages from the backend.
+pub fn apply_language(config: &config::AppConfig) {
+    i18n::set_language(config.effective_language(&platform::system_locale()));
+}
+
+#[tauri::command(async)]
+pub fn set_language(state: State<'_, AppState>, setting: String) -> CmdResult<AppInfo> {
+    let setting = match Language::from_code(&setting) {
+        Some(lang) => lang.code().to_string(),
+        None if setting == "system" => setting,
+        None => return Err(tr!("Unknown language.").into()),
+    };
+    {
+        let mut inner = state.lock();
+        inner.config.language = setting;
+        inner.save_config();
+        apply_language(&inner.config);
+    }
+    Ok(app_info_from(&state))
 }
 
 /// Keyboard/mouse activity in the UI (resets the auto-lock timer).
@@ -283,7 +312,7 @@ pub fn suggest_vault_path() -> String {
 #[tauri::command(async)]
 pub fn pick_new_vault_path(app: AppHandle, current: String) -> Option<String> {
     let current = PathBuf::from(current);
-    let mut dialog = file_dialog(&app).set_title("Vault location").add_filter("PwMan vault", &[FILE_SUFFIX]);
+    let mut dialog = file_dialog(&app).set_title(tr!("Vault location")).add_filter(tr!("PwMan vault"), &[FILE_SUFFIX]);
     if let Some(dir) = current.parent().filter(|d| d.is_dir()) {
         dialog = dialog.set_directory(dir);
     }
@@ -308,9 +337,9 @@ fn switch_vault(app: &AppHandle, path: PathBuf) -> AppInfo {
 pub fn pick_vault_file(app: AppHandle) -> Option<AppInfo> {
     let start = app.state::<AppState>().lock().config.effective_vault_path();
     let mut dialog = file_dialog(&app)
-        .set_title("Open vault")
-        .add_filter("PwMan vault", &[FILE_SUFFIX])
-        .add_filter("All files", &["*"]);
+        .set_title(tr!("Open vault"))
+        .add_filter(tr!("PwMan vault"), &[FILE_SUFFIX])
+        .add_filter(tr!("All files"), &["*"]);
     if let Some(dir) = start.parent().filter(|d| d.is_dir()) {
         dialog = dialog.set_directory(dir);
     }
@@ -341,10 +370,10 @@ pub fn create_vault(app: AppHandle, path: String, password: String) -> CmdResult
     }
     let path = with_extension(PathBuf::from(path.trim()), FILE_SUFFIX);
     if path.as_os_str().is_empty() {
-        return Err("Choose where to save the vault.".into());
+        return Err(tr!("Choose where to save the vault.").into());
     }
     if path.exists() {
-        return Err("A file already exists there. Choose another location or open that vault instead.".into());
+        return Err(tr!("A file already exists there. Choose another location or open that vault instead.").into());
     }
     state::lock_vault(&app, None);
     let (vault, recovery_key) = Vault::create(&path, &password, &KdfParams::default())?;
@@ -378,10 +407,10 @@ pub fn recover_finish(app: AppHandle, new_password: String) -> CmdResult<VaultVi
         return Err(problem.into());
     }
     let state = app.state::<AppState>();
-    let mut vault = state.lock().pending_recovery.take().ok_or("Enter your recovery key first.")?;
+    let mut vault = state.lock().pending_recovery.take().ok_or_else(|| tr!("Enter your recovery key first."))?;
     if let Err(e) = vault.change_master_password(&password) {
         state.lock().pending_recovery = Some(vault);
-        return Err(CmdError::from(format!("Could not save the new password: {e}")));
+        return Err(CmdError::from(tr!("Could not save the new password: {error}", error = e)));
     }
     Ok(finish_unlock(&app, vault))
 }
@@ -391,7 +420,9 @@ pub fn recover_cancel(state: State<'_, AppState>) {
     state.lock().pending_recovery = None;
 }
 
-const RECOVERY_FILE_TEMPLATE: &str = "PwMan recovery key
+fn recovery_file_text(vault: &str, date: &str, key: &str) -> String {
+    tr!(
+        "PwMan recovery key
 ==================
 
 Vault: {vault}
@@ -403,20 +434,25 @@ Recovery key:
 
 What is this?
   If you ever forget your master password, open PwMan, click
-  \"Forgot master password?\" and enter this key to set a new password.
+  “Forgot master password?” and enter this key to set a new password.
 
 Keep it safe:
   * Print it or store it offline (e.g. a USB stick in a drawer).
   * Do NOT keep it in the same place as your vault file.
   * Anyone who has both this key and your vault file can open your vault.
-";
+",
+        vault = vault,
+        date = date,
+        key = key
+    )
+}
 
 #[tauri::command(async)]
 pub fn recovery_key_copy(state: State<'_, AppState>) -> CmdResult<String> {
     let inner = state.lock();
-    let key = inner.recovery_key.as_ref().ok_or("There is no recovery key to copy.")?;
+    let key = inner.recovery_key.as_ref().ok_or_else(|| tr!("There is no recovery key to copy."))?;
     state.clipboard.copy(key, true, Duration::from_secs(120))?;
-    Ok("Recovery key copied - paste it somewhere safe. The clipboard clears in 2 minutes.".into())
+    Ok(tr!("Recovery key copied - paste it somewhere safe. The clipboard clears in 2 minutes."))
 }
 
 #[tauri::command(async)]
@@ -425,10 +461,10 @@ pub fn recovery_key_save(app: AppHandle) -> CmdResult<Option<String>> {
     let vault_path = state.lock().config.effective_vault_path();
     let Some(path) = picked(
         file_dialog(&app)
-            .set_title("Save recovery key")
+            .set_title(tr!("Save recovery key"))
             .set_directory(home_dir())
-            .set_file_name("PwMan recovery key.txt")
-            .add_filter("Text files", &["txt"])
+            .set_file_name(tr!("PwMan recovery key.txt"))
+            .add_filter(tr!("Text files"), &["txt"])
             .blocking_save_file(),
     ) else {
         return Ok(None);
@@ -436,17 +472,11 @@ pub fn recovery_key_save(app: AppHandle) -> CmdResult<Option<String>> {
     let path = with_extension(path, "txt");
     let text = {
         let inner = state.lock();
-        let key = inner.recovery_key.as_ref().ok_or("There is no recovery key to save.")?;
+        let key = inner.recovery_key.as_ref().ok_or_else(|| tr!("There is no recovery key to save."))?;
         let date = now_iso().replace('T', " ").replace('Z', " UTC");
-        Zeroizing::new(
-            RECOVERY_FILE_TEMPLATE
-                .replace("{vault}", &vault_path.to_string_lossy())
-                .replace("{date}", &date)
-                .replace("{key}", key)
-                .replace('\n', "\r\n"),
-        )
+        Zeroizing::new(recovery_file_text(&vault_path.to_string_lossy(), &date, key).replace('\n', "\r\n"))
     };
-    std::fs::write(&path, text.as_bytes()).map_err(|e| format!("Could not save: {e}"))?;
+    std::fs::write(&path, text.as_bytes()).map_err(|e| tr!("Could not save: {error}", error = e))?;
     Ok(Some(path.to_string_lossy().into_owned()))
 }
 
@@ -465,12 +495,12 @@ pub fn change_master_password(state: State<'_, AppState>, current: String, new_p
         if !vault.verify_master_password(&current) {
             return Err(CmdError {
                 code: "wrong_secret",
-                message: "Your current master password is not correct.".into(),
+                message: tr!("Your current master password is not correct."),
             });
         }
         vault
             .change_master_password(&new_password)
-            .map_err(|e| CmdError::from(format!("Could not change the password: {e}")))
+            .map_err(|e| CmdError::from(tr!("Could not change the password: {error}", error = e)))
     })
 }
 
@@ -479,9 +509,11 @@ pub fn new_recovery_key(state: State<'_, AppState>, password: String) -> CmdResu
     let password = Zeroizing::new(password);
     let key = with_vault(&state, |vault| {
         if !vault.verify_master_password(&password) {
-            return Err(CmdError { code: "wrong_secret", message: "Incorrect master password.".into() });
+            return Err(CmdError { code: "wrong_secret", message: tr!("Incorrect master password.") });
         }
-        vault.regenerate_recovery_key().map_err(|e| CmdError::from(format!("Could not create a new recovery key: {e}")))
+        vault
+            .regenerate_recovery_key()
+            .map_err(|e| CmdError::from(tr!("Could not create a new recovery key: {error}", error = e)))
     })?;
     let text = key.to_string();
     state.lock().recovery_key = Some(key);
@@ -501,23 +533,24 @@ pub fn entry_detail(state: State<'_, AppState>, id: String) -> CmdResult<EntryDe
 }
 
 fn secret_value(e: &Entry, what: SecretRef) -> CmdResult<(Zeroizing<String>, String, bool)> {
-    let missing = || CmdError::from("That value no longer exists.");
+    let missing = || CmdError::from(tr!("That value no longer exists."));
     Ok(match what {
-        SecretRef::Username => (Zeroizing::new(e.username.clone()), "Username".into(), true),
-        SecretRef::Password => (Zeroizing::new(e.password.clone()), "Password".into(), true),
-        SecretRef::Url => (Zeroizing::new(e.url.clone()), "Website address".into(), false),
+        SecretRef::Username => (Zeroizing::new(e.username.clone()), tr!("Username"), true),
+        SecretRef::Password => (Zeroizing::new(e.password.clone()), tr!("Password"), true),
+        SecretRef::Url => (Zeroizing::new(e.url.clone()), tr!("Website address"), false),
         SecretRef::Totp => {
             let cfg = e.totp.as_ref().ok_or_else(missing)?;
-            (Zeroizing::new(totp::generate(cfg)?), "2FA code".into(), true)
+            (Zeroizing::new(totp::generate(cfg)?), tr!("2FA code"), true)
         }
         SecretRef::Field { index } => {
             let f = e.fields.get(index).ok_or_else(missing)?;
-            let name = if f.name.is_empty() { "Field".to_string() } else { f.name.clone() };
+            // Template field names are stored in English: show them in the interface language.
+            let name = if f.name.is_empty() { tr!("Field") } else { tr(&f.name) };
             (Zeroizing::new(f.value.clone()), name, true)
         }
         SecretRef::History { index } => {
             let h = e.password_history.get(index).ok_or_else(missing)?;
-            (Zeroizing::new(h.password.clone()), "Old password".into(), true)
+            (Zeroizing::new(h.password.clone()), tr!("Old password"), true)
         }
     })
 }
@@ -535,7 +568,7 @@ pub fn copy_secret(state: State<'_, AppState>, id: String, what: SecretRef) -> C
     let vault = inner.vault()?;
     let (value, label, secret) = secret_value(entry(vault, &id)?, what)?;
     if value.is_empty() {
-        return Err(format!("{label} is empty.").into());
+        return Err(tr!("{label} is empty.", label = label).into());
     }
     let seconds = clear_seconds(&inner);
     state.clipboard.copy(&value, secret, Duration::from_secs(u64::from(seconds)))?;
@@ -547,7 +580,7 @@ pub fn copy_secret(state: State<'_, AppState>, id: String, what: SecretRef) -> C
 pub fn copy_text(state: State<'_, AppState>, text: String, label: String) -> CmdResult<String> {
     let text = Zeroizing::new(text);
     if text.is_empty() {
-        return Err("Nothing to copy.".into());
+        return Err(tr!("Nothing to copy.").into());
     }
     let seconds = clear_seconds(&state.lock());
     state.clipboard.copy(&text, true, Duration::from_secs(u64::from(seconds)))?;
@@ -557,7 +590,7 @@ pub fn copy_text(state: State<'_, AppState>, text: String, label: String) -> Cmd
 #[tauri::command(async)]
 pub fn totp_code(state: State<'_, AppState>, id: String) -> CmdResult<TotpCode> {
     with_vault(&state, |vault| {
-        let cfg = entry(vault, &id)?.totp.as_ref().ok_or("This entry has no 2FA.")?;
+        let cfg = entry(vault, &id)?.totp.as_ref().ok_or_else(|| tr!("This entry has no 2FA."))?;
         let now = totp::unix_now();
         Ok(TotpCode {
             code: totp::generate_at(cfg, now as u64)?,
@@ -587,14 +620,14 @@ pub fn save_entry(state: State<'_, AppState>, edit: EntryEdit) -> CmdResult<Save
     let mut edit = edit;
     let title = edit.title.trim().to_string();
     if title.is_empty() {
-        return Err("Please give this entry a name.".into());
+        return Err(tr!("Please give this entry a name.").into());
     }
     let totp_text = edit.totp.trim().to_string();
     let fields: Vec<CustomField> = std::mem::take(&mut edit.fields)
         .into_iter()
         .filter(|f| !f.name.trim().is_empty() || !f.value.is_empty())
         .map(|f| CustomField {
-            name: if f.name.trim().is_empty() { "Field".into() } else { f.name.trim().to_string() },
+            name: if f.name.trim().is_empty() { tr!("Field") } else { f.name.trim().to_string() },
             ..f
         })
         .collect();
@@ -607,12 +640,13 @@ pub fn save_entry(state: State<'_, AppState>, edit: EntryEdit) -> CmdResult<Save
         } else if existing_totp.as_ref().is_some_and(|t| totp::to_otpauth_uri(t, "") == totp_text) {
             existing_totp
         } else {
-            let mut configs = totp::parse_any(&totp_text).map_err(|e| CmdError::from(format!("2FA: {e}")))?;
+            let mut configs =
+                totp::parse_any(&totp_text).map_err(|e| CmdError::from(tr!("2FA: {error}", error = e)))?;
             Some(configs.remove(0))
         };
         let id = match edit.id.as_deref() {
             Some(id) => {
-                let e = vault.get_mut(id).ok_or("That entry no longer exists.")?;
+                let e = vault.get_mut(id).ok_or_else(|| tr!("That entry no longer exists."))?;
                 e.title = title;
                 e.username = edit.username.trim().to_string();
                 e.set_password(&password);
@@ -658,7 +692,7 @@ pub fn archive_entries(state: State<'_, AppState>, ids: Vec<String>) -> CmdResul
     mutate(&state, |vault| {
         for id in &ids {
             if !vault.archive(id) {
-                return Err("That entry no longer exists.".into());
+                return Err(tr!("That entry no longer exists.").into());
             }
         }
         Ok(())
@@ -670,7 +704,7 @@ pub fn restore_entries(state: State<'_, AppState>, ids: Vec<String>) -> CmdResul
     mutate(&state, |vault| {
         for id in &ids {
             if !vault.restore(id) {
-                return Err("That entry no longer exists.".into());
+                return Err(tr!("That entry no longer exists.").into());
             }
         }
         Ok(())
@@ -700,7 +734,7 @@ pub fn wifi_qr(state: State<'_, AppState>, id: String) -> CmdResult<qr::QrMatrix
 #[tauri::command(async)]
 pub fn set_favorite(state: State<'_, AppState>, id: String, favorite: bool) -> CmdResult<VaultView> {
     mutate(&state, |vault| {
-        let e = vault.get_mut(&id).ok_or("That entry no longer exists.")?;
+        let e = vault.get_mut(&id).ok_or_else(|| tr!("That entry no longer exists."))?;
         e.favorite = favorite;
         e.touch();
         Ok(())
@@ -810,7 +844,7 @@ pub fn parse_totp(text: String) -> CmdResult<Vec<TotpPreview>> {
 
 fn previews_from_texts(texts: Vec<String>) -> CmdResult<Vec<TotpPreview>> {
     if texts.is_empty() {
-        return Err("No QR code found. Make sure the whole QR code is visible and not too small.".into());
+        return Err(tr!("No QR code found. Make sure the whole QR code is visible and not too small.").into());
     }
     let mut previews = Vec::new();
     for t in &texts {
@@ -819,7 +853,7 @@ fn previews_from_texts(texts: Vec<String>) -> CmdResult<Vec<TotpPreview>> {
         }
     }
     if previews.is_empty() {
-        return Err("A QR code was found, but it is not a 2FA setup code.".into());
+        return Err(tr!("A QR code was found, but it is not a 2FA setup code.").into());
     }
     Ok(previews)
 }
@@ -848,9 +882,9 @@ pub fn scan_qr(app: AppHandle, source: String) -> CmdResult<Option<Vec<TotpPrevi
             let state = app.state::<AppState>();
             let Some((w, h, pixels)) = state.clipboard.image()? else {
                 return Err(if cfg!(windows) {
-                    "The clipboard has no image. Snip the QR code first (Win+Shift+S), then click this button again."
+                    tr!("The clipboard has no image. Snip the QR code first (Win+Shift+S), then click this button again.")
                 } else {
-                    "The clipboard has no image. Take a screenshot of the QR code first."
+                    tr!("The clipboard has no image. Take a screenshot of the QR code first.")
                 }
                 .into());
             };
@@ -859,15 +893,15 @@ pub fn scan_qr(app: AppHandle, source: String) -> CmdResult<Option<Vec<TotpPrevi
         "file" => {
             let Some(path) = picked(
                 file_dialog(&app)
-                    .set_title("Open QR code image")
-                    .add_filter("Images", &["png", "jpg", "jpeg", "bmp", "gif", "webp"])
+                    .set_title(tr!("Open QR code image"))
+                    .add_filter(tr!("Images"), &["png", "jpg", "jpeg", "bmp", "gif", "webp"])
                     .blocking_pick_file(),
             ) else {
                 return Ok(None);
             };
             qr::decode_image_file(&path)?
         }
-        _ => return Err("Unknown QR source.".into()),
+        _ => return Err(tr!("Unknown QR source.").into()),
     };
     previews_from_texts(texts).map(Some)
 }
@@ -947,14 +981,14 @@ fn dedup_key(e: &Entry) -> (String, String, String) {
 #[tauri::command(async)]
 pub fn import_pick(app: AppHandle) -> CmdResult<Option<ImportPreview>> {
     if app.state::<AppState>().lock().vault.is_none() {
-        return Err("The vault is locked.".into());
+        return Err(tr!("The vault is locked.").into());
     }
     let Some(path) = picked(
         file_dialog(&app)
-            .set_title("Import passwords from CSV")
+            .set_title(tr!("Import passwords from CSV"))
             .set_directory(home_dir())
-            .add_filter("CSV files", &["csv", "txt"])
-            .add_filter("All files", &["*"])
+            .add_filter(tr!("CSV files"), &["csv", "txt"])
+            .add_filter(tr!("All files"), &["*"])
             .blocking_pick_file(),
     ) else {
         return Ok(None);
@@ -1004,18 +1038,19 @@ pub struct ImportDone {
 #[tauri::command(async)]
 pub fn import_commit(state: State<'_, AppState>, delete_file: bool) -> CmdResult<ImportDone> {
     let mut inner = state.lock();
-    let pending = inner.pending_import.take().ok_or("Nothing to import.")?;
+    let pending = inner.pending_import.take().ok_or_else(|| tr!("Nothing to import."))?;
     let vault = inner.vault_mut()?;
     let count = pending.entries.len();
     for e in pending.entries {
         vault.add(e);
     }
     save(vault)?;
-    let mut message = format!("Imported {count} {}.", if count == 1 { "entry" } else { "entries" });
+    let mut message = trn!("Imported {n} entry.", "Imported {n} entries.", count);
     if delete_file {
+        message.push(' ');
         match std::fs::remove_file(&pending.path) {
-            Ok(()) => message.push_str(" The CSV file was deleted."),
-            Err(e) => message.push_str(&format!(" Could not delete the CSV file: {e}")),
+            Ok(()) => message.push_str(&tr!("The CSV file was deleted.")),
+            Err(e) => message.push_str(&tr!("Could not delete the CSV file: {error}", error = e)),
         }
     }
     Ok(ImportDone { message, view: dto::vault_view(vault) })
@@ -1042,14 +1077,14 @@ pub fn export_csv(app: AppHandle, password: String) -> CmdResult<Option<String>>
     let state = app.state::<AppState>();
     let ok = with_vault(&state, |vault| Ok(vault.verify_master_password(&password)))?;
     if !ok {
-        return Err(CmdError { code: "wrong_secret", message: "Incorrect master password.".into() });
+        return Err(CmdError { code: "wrong_secret", message: tr!("Incorrect master password.") });
     }
     let Some(path) = picked(
         file_dialog(&app)
-            .set_title("Export passwords")
+            .set_title(tr!("Export passwords"))
             .set_directory(home_dir())
             .set_file_name("pwman-export.csv")
-            .add_filter("CSV files", &["csv"])
+            .add_filter(tr!("CSV files"), &["csv"])
             .blocking_save_file(),
     ) else {
         return Ok(None);
@@ -1060,8 +1095,8 @@ pub fn export_csv(app: AppHandle, password: String) -> CmdResult<Option<String>>
     let mut bytes = Zeroizing::new(Vec::with_capacity(text.len() + 3));
     bytes.extend_from_slice(b"\xef\xbb\xbf"); // BOM so Excel reads UTF-8
     bytes.extend_from_slice(text.as_bytes());
-    std::fs::write(&path, &*bytes).map_err(|e| format!("Export failed: {e}"))?;
-    Ok(Some(format!("Exported {count} {} to {}.", if count == 1 { "entry" } else { "entries" }, path.display())))
+    std::fs::write(&path, &*bytes).map_err(|e| tr!("Export failed: {error}", error = e))?;
+    Ok(Some(trn!("Exported {n} entry to {file}.", "Exported {n} entries to {file}.", count, file = path.display())))
 }
 
 #[derive(Serialize)]
@@ -1102,17 +1137,19 @@ fn same_file(a: &Path, b: &Path) -> bool {
 pub fn merge_pick(app: AppHandle) -> CmdResult<Option<MergeFile>> {
     let current = app.state::<AppState>().lock().vault()?.path().to_path_buf();
     let mut dialog = file_dialog(&app)
-        .set_title("Merge another vault")
-        .add_filter("PwMan vault", &[FILE_SUFFIX])
-        .add_filter("All files", &["*"]);
+        .set_title(tr!("Merge another vault"))
+        .add_filter(tr!("PwMan vault"), &[FILE_SUFFIX])
+        .add_filter(tr!("All files"), &["*"]);
     if let Some(dir) = current.parent().filter(|d| d.is_dir()) {
         dialog = dialog.set_directory(dir);
     }
     let Some(path) = picked(dialog.blocking_pick_file()) else { return Ok(None) };
     if same_file(&path, &current) {
-        return Err("That is the vault you have open. Choose the other copy, for example the one from your other \
-                    computer or a USB stick."
-            .into());
+        return Err(tr!(
+            "That is the vault you have open. Choose the other copy, for example the one from your other \
+             computer or a USB stick."
+        )
+        .into());
     }
     Ok(Some(MergeFile { name: stem(&path), path: path.to_string_lossy().into_owned() }))
 }
@@ -1123,7 +1160,7 @@ pub fn merge_unlock(app: AppHandle, path: String, secret: String, recovery: bool
     let secret = Zeroizing::new(secret);
     let path = PathBuf::from(path);
     if same_file(&path, app.state::<AppState>().lock().vault()?.path()) {
-        return Err("That is the vault you have open.".into());
+        return Err(tr!("That is the vault you have open.").into());
     }
     let other = if recovery { Vault::unlock_with_recovery_key(&path, &secret) } else { Vault::unlock(&path, &secret) }?;
     let state = app.state::<AppState>();
@@ -1137,7 +1174,7 @@ pub fn merge_unlock(app: AppHandle, path: String, secret: String, recovery: bool
 pub fn merge_apply(app: AppHandle) -> CmdResult<MergeDone> {
     let state = app.state::<AppState>();
     let mut inner = state.lock();
-    let other = inner.pending_merge.take().ok_or("Nothing to merge.")?;
+    let other = inner.pending_merge.take().ok_or_else(|| tr!("Nothing to merge."))?;
     let vault = inner.vault_mut()?;
     let summary = vault.merge_from(&other.entries, &other.folders);
     drop(other);
@@ -1168,17 +1205,17 @@ pub fn backup_copy(app: AppHandle) -> CmdResult<Option<BackupDone>> {
     let name = with_vault(&state, |vault| Ok(stem(vault.path())))?;
     let Some(path) = picked(
         file_dialog(&app)
-            .set_title("Save encrypted backup copy")
+            .set_title(tr!("Save encrypted backup copy"))
             .set_directory(home_dir())
             .set_file_name(format!("{name}-backup.{FILE_SUFFIX}"))
-            .add_filter("PwMan vault", &[FILE_SUFFIX])
+            .add_filter(tr!("PwMan vault"), &[FILE_SUFFIX])
             .blocking_save_file(),
     ) else {
         return Ok(None);
     };
     let path = with_extension(path, FILE_SUFFIX);
     let view = with_vault(&state, |vault| {
-        vault.save_copy(&path).map_err(|e| CmdError::from(format!("Backup failed: {e}")))?;
+        vault.save_copy(&path).map_err(|e| CmdError::from(tr!("Backup failed: {error}", error = e)))?;
         vault.settings.last_backup_copy = now_iso();
         vault.settings.backup_reminder_snoozed_until.clear();
         // The copy itself is safe; failing to record the date only means an early reminder.
@@ -1186,7 +1223,7 @@ pub fn backup_copy(app: AppHandle) -> CmdResult<Option<BackupDone>> {
         Ok(dto::vault_view(vault))
     })?;
     Ok(Some(BackupDone {
-        message: "Encrypted backup saved. It opens with your master password or recovery key.".into(),
+        message: tr!("Encrypted backup saved. It opens with your master password or recovery key."),
         view,
     }))
 }
@@ -1194,16 +1231,18 @@ pub fn backup_copy(app: AppHandle) -> CmdResult<Option<BackupDone>> {
 #[tauri::command(async)]
 pub fn open_backups_folder(state: State<'_, AppState>) -> CmdResult<()> {
     let dir = with_vault(&state, |vault| Ok(vault.backup_dir()))?;
-    std::fs::create_dir_all(&dir).map_err(|e| format!("Couldn't create the backup folder: {e}"))?;
-    tauri_plugin_opener::open_path(&dir, None::<&str>).map_err(|e| format!("Couldn't open the folder: {e}"))?;
+    std::fs::create_dir_all(&dir).map_err(|e| tr!("Couldn't create the backup folder: {error}", error = e))?;
+    tauri_plugin_opener::open_path(&dir, None::<&str>)
+        .map_err(|e| tr!("Couldn't open the folder: {error}", error = e))?;
     Ok(())
 }
 
 #[tauri::command(async)]
 pub fn open_data_folder() -> CmdResult<()> {
     let dir = config::data_dir();
-    std::fs::create_dir_all(&dir).map_err(|e| format!("Couldn't create the folder: {e}"))?;
-    tauri_plugin_opener::open_path(&dir, None::<&str>).map_err(|e| format!("Couldn't open the folder: {e}"))?;
+    std::fs::create_dir_all(&dir).map_err(|e| tr!("Couldn't create the folder: {error}", error = e))?;
+    tauri_plugin_opener::open_path(&dir, None::<&str>)
+        .map_err(|e| tr!("Couldn't open the folder: {error}", error = e))?;
     Ok(())
 }
 
@@ -1214,9 +1253,10 @@ pub fn open_url(url: String) -> CmdResult<()> {
     let full = if url.contains("://") { url.to_string() } else { format!("https://{url}") };
     let scheme = full.split("://").next().unwrap_or("").to_lowercase();
     if scheme != "http" && scheme != "https" {
-        return Err(format!("Only http:// and https:// addresses are opened.\n\n{url}").into());
+        return Err(tr!("Only http:// and https:// addresses are opened.\n\n{url}", url = url).into());
     }
-    tauri_plugin_opener::open_url(&full, None::<&str>).map_err(|e| format!("Couldn't open the browser: {e}"))?;
+    tauri_plugin_opener::open_url(&full, None::<&str>)
+        .map_err(|e| tr!("Couldn't open the browser: {error}", error = e))?;
     Ok(())
 }
 

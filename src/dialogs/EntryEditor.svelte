@@ -5,6 +5,8 @@
   import { avatarColor, avatarLetter, formatCode } from "../lib/format";
   import type { CustomField, EntryEdit, FieldSpec, StrengthReport, Template, TotpPreview } from "../lib/types";
   import { ui } from "../lib/ui.svelte";
+  import { t, tData, tn, tParts } from "../lib/i18n.svelte";
+  import { editorTitle, typeName, typeShort } from "../lib/templates";
   import Icon from "../components/Icon.svelte";
   import Modal from "../components/Modal.svelte";
   import PasswordInput from "../components/PasswordInput.svelte";
@@ -37,25 +39,22 @@
   let scanning = $state<string | null>(null);
 
   const folders = $derived(ui.view?.folders.map((f) => f.path) ?? []);
-  const allTags = $derived(ui.view?.tags.map((t) => t.name) ?? []);
+  const allTags = $derived(ui.view?.tags.map((x) => x.name) ?? []);
 
   // ---------------------------------------------------------------- entry types
 
-  const SHORT: Record<string, string> = { "": "Login", card: "Card", wifi: "Wi-Fi", note: "Note", bank: "Bank", license: "License" };
-  const t = $derived(ui.template(edit.template));
+  const tpl = $derived(ui.template(edit.template));
   /** Template fields that are still empty are not saved (they come back when editing). */
   const specFor = (tpl: Template, name: string): FieldSpec | undefined =>
     tpl.fields.find((f) => f.name.toLowerCase() === name.trim().toLowerCase());
-  const typed = $derived(edit.fields.map((f, i) => ({ f, i, spec: specFor(t, f.name) })).filter((x) => x.spec));
-  const custom = $derived(edit.fields.map((f, i) => ({ f, i })).filter((x) => !specFor(t, x.f.name)));
+  const typed = $derived(edit.fields.map((f, i) => ({ f, i, spec: specFor(tpl, f.name) })).filter((x) => x.spec));
+  const custom = $derived(edit.fields.map((f, i) => ({ f, i })).filter((x) => !specFor(tpl, x.f.name)));
   // Standard fields: shown when the type uses them, or when they hold something.
-  const showUsername = $derived(t.username !== null || !!edit.username);
-  const showPassword = $derived(t.password !== null || !!edit.password);
-  const showUrl = $derived(t.url !== null || !!edit.url);
-  const showTotp = $derived(t.totp || !!edit.totp);
+  const showUsername = $derived(tpl.username !== null || !!edit.username);
+  const showPassword = $derived(tpl.password !== null || !!edit.password);
+  const showUrl = $derived(tpl.url !== null || !!edit.url);
+  const showTotp = $derived(tpl.totp || !!edit.totp);
   let concealed = $state<Record<number, boolean>>({});
-  /** "payment card", "Wi-Fi network", "entry". */
-  const noun = $derived(!t.id ? "entry" : /^[A-Z][a-z]/.test(t.label) ? t.label[0].toLowerCase() + t.label.slice(1) : t.label);
 
   /** Switch the entry type, keeping every value that was typed in. */
   function setTemplate(next: string) {
@@ -198,23 +197,23 @@
   async function save() {
     if (busy || !loaded) return;
     if (!edit.title.trim()) {
-      error = "Please give this entry a name.";
+      error = t("Please give this entry a name.");
       document.getElementById("ed-title")?.focus();
       return;
     }
     if (totpError && edit.totp.trim()) {
-      error = "The 2FA setup key is not valid. Fix it or remove it.";
+      error = t("The 2FA setup key is not valid. Fix it or remove it.");
       return;
     }
     busy = true;
     error = null;
     try {
       const data = $state.snapshot(edit);
-      data.fields = data.fields.filter((f) => f.value || !specFor(t, f.name));
+      data.fields = data.fields.filter((f) => f.value || !specFor(tpl, f.name));
       const result = await api.saveEntry(data);
       ui.setView(result.view);
       if (result.save_error) ui.toast(result.save_error, "error");
-      else ui.toast(id ? "Changes saved." : `Added “${edit.title.trim()}”.`);
+      else ui.toast(id ? t("Changes saved.") : t("Added “{name}”.", { name: edit.title.trim() }));
       close(result.id);
     } catch (e) {
       error = errorMessage(e);
@@ -226,7 +225,7 @@
   async function cancel() {
     if (busy) return;
     const dirty = loaded && JSON.stringify($state.snapshot(edit)) !== original;
-    if (dirty && !(await confirm("Discard changes?", "Your changes to this entry will be lost.", "Discard", true))) return;
+    if (dirty && !(await confirm(t("Discard changes?"), t("Your changes to this entry will be lost."), t("Discard"), true))) return;
     close(null);
   }
 
@@ -246,11 +245,11 @@
   {@const spec = x.spec!}
   {@const fid = `ed-f${x.i}`}
   <div class:wide={spec.kind === "multiline"}>
-    <label class="field-label" for={fid}>{spec.name}</label>
+    <label class="field-label" for={fid}>{tData(spec.name)}</label>
     {#if spec.kind === "select"}
       <select id={fid} class="input" bind:value={x.f.value}>
         <option value="">-</option>
-        {#each spec.options as o (o)}<option value={o}>{o}</option>{/each}
+        {#each spec.options as o (o)}<option value={o}>{tData(o)}</option>{/each}
         {#if x.f.value && !spec.options.includes(x.f.value)}<option value={x.f.value}>{x.f.value}</option>{/if}
       </select>
     {:else if spec.kind === "multiline"}
@@ -262,23 +261,23 @@
           bind:value={x.f.value}
           rows="4"
           spellcheck="false"
-          placeholder={spec.placeholder}
+          placeholder={tData(spec.placeholder)}
         ></textarea>
         {#if x.f.hidden}
-          <button class="icon-btn" title={concealed[x.i] !== false ? "Show" : "Hide"} onclick={() => (concealed[x.i] = concealed[x.i] === false)}>
+          <button class="icon-btn" title={concealed[x.i] !== false ? t("Show") : t("Hide")} onclick={() => (concealed[x.i] = concealed[x.i] === false)}>
             <Icon name={concealed[x.i] !== false ? "eye" : "eye-off"} size={17} />
           </button>
         {/if}
       </div>
     {:else if x.f.hidden}
-      <PasswordInput id={fid} bind:value={x.f.value} placeholder={spec.placeholder} showCaps={false} />
+      <PasswordInput id={fid} bind:value={x.f.value} placeholder={tData(spec.placeholder)} showCaps={false} />
     {:else}
       <input
         id={fid}
         class="input"
         class:mono={spec.kind === "card-number" || spec.kind === "expiry"}
         bind:value={x.f.value}
-        placeholder={spec.placeholder}
+        placeholder={tData(spec.placeholder)}
         inputmode={spec.kind === "card-number" || spec.kind === "pin" ? "numeric" : spec.kind === "email" ? "email" : spec.kind === "phone" ? "tel" : undefined}
         spellcheck="false"
         autocomplete="off"
@@ -287,48 +286,48 @@
   </div>
 {/snippet}
 
-<Modal title={`${id ? "Edit" : "New"} ${noun}`} width={700} onclose={cancel} {busy}>
+<Modal title={editorTitle(tpl, !!id)} width={700} onclose={cancel} {busy}>
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div class="editor" {onkeydown}>
-    <div class="types" role="radiogroup" aria-label="Type">
-      {#each ui.templates as tpl (tpl.id)}
+    <div class="types" role="radiogroup" aria-label={t("Type")}>
+      {#each ui.templates as ty (ty.id)}
         <button
           class="type-chip"
-          class:active={edit.template === tpl.id}
+          class:active={edit.template === ty.id}
           role="radio"
-          aria-checked={edit.template === tpl.id}
-          title={tpl.label}
-          onclick={() => setTemplate(tpl.id)}
+          aria-checked={edit.template === ty.id}
+          title={typeName(ty)}
+          onclick={() => setTemplate(ty.id)}
         >
-          <Icon name={tpl.icon} size={15} /> {SHORT[tpl.id] ?? tpl.label}
+          <Icon name={ty.icon} size={15} /> {typeShort(ty)}
         </button>
       {/each}
     </div>
 
     <div class="title-row">
       <span class="avatar big" style="background: {avatarColor(edit.title)}">
-        {#if t.id}<Icon name={t.icon} size={22} stroke={1.9} />{:else}{avatarLetter(edit.title)}{/if}
+        {#if tpl.id}<Icon name={tpl.icon} size={22} stroke={1.9} />{:else}{avatarLetter(edit.title)}{/if}
       </span>
       <div class="grow">
-        <label class="field-label" for="ed-title">Name</label>
-        <input id="ed-title" class="input title" bind:value={edit.title} placeholder={t.title_placeholder || "e.g. GitHub"} spellcheck="false" data-autofocus />
+        <label class="field-label" for="ed-title">{t("Name")}</label>
+        <input id="ed-title" class="input title" bind:value={edit.title} placeholder={tpl.title_placeholder ? tData(tpl.title_placeholder) : t("e.g. {example}", { example: "GitHub" })} spellcheck="false" data-autofocus />
       </div>
-      <label class="check fav" title="Favorites are listed first">
+      <label class="check fav" title={t("Favorites are listed first")}>
         <input type="checkbox" bind:checked={edit.favorite} />
-        <Icon name={edit.favorite ? "star-filled" : "star"} size={17} /> Favorite
+        <Icon name={edit.favorite ? "star-filled" : "star"} size={17} /> {t("Favorite")}
       </label>
     </div>
 
-    {#if t.id === "note"}
+    {#if tpl.id === "note"}
       <div>
-        <label class="field-label" for="ed-notes">{t.notes}</label>
+        <label class="field-label" for="ed-notes">{tData(tpl.notes)}</label>
         <textarea id="ed-notes" class="input" bind:value={edit.notes} rows="10" spellcheck="false"></textarea>
       </div>
     {/if}
 
     {#snippet urlInput()}
       <div>
-        <label class="field-label" for="ed-url">{t.url ?? "Website"}</label>
+        <label class="field-label" for="ed-url">{tpl.url ? tData(tpl.url) : t("Website")}</label>
         <input id="ed-url" class="input" bind:value={edit.url} placeholder="example.com" spellcheck="false" />
       </div>
     {/snippet}
@@ -336,7 +335,7 @@
     {#if showUsername}
       <div class="two">
         <div>
-          <label class="field-label" for="ed-user">{t.username ?? "Username"}{t.id ? "" : " or email"}</label>
+          <label class="field-label" for="ed-user">{!tpl.id ? t("Username or email") : tpl.username ? tData(tpl.username) : t("Username")}</label>
           <input id="ed-user" class="input" bind:value={edit.username} spellcheck="false" autocomplete="off" />
         </div>
         {#if showUrl}{@render urlInput()}{/if}
@@ -359,17 +358,17 @@
 
     {#if showPassword}
     <div>
-      <label class="field-label" for="ed-password">{t.password ?? "Password"}</label>
+      <label class="field-label" for="ed-password">{tpl.password ? tData(tpl.password) : t("Password")}</label>
       <div class="with-btn">
         <div class="grow"><PasswordInput id="ed-password" bind:value={edit.password} /></div>
-        <button class="btn" onclick={generate} title="Password generator (Ctrl+G)"><Icon name="dice" size={17} /> Generate</button>
+        <button class="btn" onclick={generate} title={t("Password generator ({key})", { key: "Ctrl+G" })}><Icon name="dice" size={17} /> {t("Generate")}</button>
       </div>
       <div class="meter">
         {#if report}
           <StrengthBar score={report.score} label={report.label} compact />
           <p class="hint">
-            {#if report.reused_count > 0}<span class="error-text">Also used by {report.reused_count === 1 ? "another entry" : `${report.reused_count} other entries`}.</span>{/if}
-            {report.feedback[0] ?? `Would take ${report.crack_time} to crack.`}
+            {#if report.reused_count > 0}<span class="error-text">{tn("Also used by another entry.", "Also used by {n} other entries.", report.reused_count)}</span>{/if}
+            {report.feedback[0] ?? t("Would take {time} to crack.", { time: report.crack_time })}
           </p>
         {/if}
       </div>
@@ -381,19 +380,19 @@
     {#if showTotp}
     <section class="totp card">
       <div class="totp-head">
-        <span class="field-label"><Icon name="shield" size={14} /> 2FA code (authenticator)</span>
-        {#if edit.totp}<button class="btn link" onclick={() => (edit.totp = "")}>Remove</button>{/if}
+        <span class="field-label"><Icon name="shield" size={14} /> {t("2FA code (authenticator)")}</span>
+        {#if edit.totp}<button class="btn link" onclick={() => (edit.totp = "")}>{t("Remove")}</button>{/if}
       </div>
-      <PasswordInput bind:value={edit.totp} placeholder="Paste the setup key or otpauth:// link" showCaps={false} invalid={totpError !== null && edit.totp.trim() !== ""} />
+      <PasswordInput bind:value={edit.totp} placeholder={t("Paste the setup key or otpauth:// link")} showCaps={false} invalid={totpError !== null && edit.totp.trim() !== ""} />
       <div class="scan">
-        <button class="btn" onclick={() => scan("screen")} disabled={scanning !== null} title="Find a QR code anywhere on your screen">
-          <Icon name="monitor" size={16} /> {scanning === "screen" ? "Scanning…" : "Scan QR on screen"}
+        <button class="btn" onclick={() => scan("screen")} disabled={scanning !== null} title={t("Find a QR code anywhere on your screen")}>
+          <Icon name="monitor" size={16} /> {scanning === "screen" ? t("Scanning…") : t("Scan QR on screen")}
         </button>
-        <button class="btn" onclick={() => scan("clipboard")} disabled={scanning !== null} title="Read a QR code from a copied image or screenshot">
-          <Icon name="clipboard" size={16} /> From clipboard
+        <button class="btn" onclick={() => scan("clipboard")} disabled={scanning !== null} title={t("Read a QR code from a copied image or screenshot")}>
+          <Icon name="clipboard" size={16} /> {t("From clipboard")}
         </button>
-        <button class="btn" onclick={() => scan("file")} disabled={scanning !== null} title="Read a QR code from an image file">
-          <Icon name="image" size={16} /> Image file…
+        <button class="btn" onclick={() => scan("file")} disabled={scanning !== null} title={t("Read a QR code from an image file")}>
+          <Icon name="image" size={16} /> {t("Image file…")}
         </button>
       </div>
       {#if totpError && (edit.totp.trim() || scanning === null)}
@@ -404,12 +403,11 @@
           <span><strong>{totp[0].issuer || edit.title || "2FA"}</strong>{totp[0].account ? ` · ${totp[0].account}` : ""}</span>
           <span class="code mono">{formatCode(totp[0].code)}</span>
           <span class="hint">{remaining}s</span>
-          {#if totp.length > 1}<button class="btn link" onclick={() => useTotp(totp)}>Choose account ({totp.length})…</button>{/if}
+          {#if totp.length > 1}<button class="btn link" onclick={() => useTotp(totp)}>{t("Choose account ({n})…", { n: totp.length })}</button>{/if}
         </div>
       {:else}
         <p class="hint">
-          On the website, turn on two-factor authentication with an “authenticator app”. Show the QR code on screen and click
-          <em>Scan QR on screen</em>, or copy the setup key and paste it above.
+          {#each tParts("On the website, turn on two-factor authentication with an “authenticator app”. Show the QR code on screen and click {button}, or copy the setup key and paste it above.") as part, i (i)}{#if part.slot}<em>{t("Scan QR on screen")}</em>{:else}{part.text}{/if}{/each}
         </p>
       {/if}
     </section>
@@ -417,50 +415,50 @@
 
     <div class="two">
       <div>
-        <label class="field-label" for="ed-folder">Folder</label>
-        <input id="ed-folder" class="input" bind:value={edit.folder} list="ed-folders" placeholder="No folder" spellcheck="false" />
+        <label class="field-label" for="ed-folder">{t("Folder")}</label>
+        <input id="ed-folder" class="input" bind:value={edit.folder} list="ed-folders" placeholder={t("No folder")} spellcheck="false" />
         <datalist id="ed-folders">
           {#each folders as f (f)}<option value={f}></option>{/each}
         </datalist>
       </div>
       <div>
-        <label class="field-label" for="ed-tags">Tags</label>
+        <label class="field-label" for="ed-tags">{t("Tags")}</label>
         <TagInput id="ed-tags" bind:tags={edit.tags} suggestions={allTags} />
       </div>
     </div>
 
     <div>
-      <span class="field-label">{typed.length ? "More fields" : "Custom fields"}</span>
+      <span class="field-label">{typed.length ? t("More fields") : t("Custom fields")}</span>
       {#each custom as { f: field, i } (i)}
         <div class="field-row">
-          <input class="input field-name" bind:value={field.name} placeholder="Name (e.g. PIN)" spellcheck="false" aria-label="Field name" />
+          <input class="input field-name" bind:value={field.name} placeholder={t("Name (e.g. PIN)")} spellcheck="false" aria-label={t("Field name")} />
           <div class="grow">
             {#if field.hidden}
-              <PasswordInput bind:value={field.value} placeholder="Value" showCaps={false} />
+              <PasswordInput bind:value={field.value} placeholder={t("Value")} showCaps={false} />
             {:else}
-              <input class="input" bind:value={field.value} placeholder="Value" spellcheck="false" aria-label="Field value" />
+              <input class="input" bind:value={field.value} placeholder={t("Value")} spellcheck="false" aria-label={t("Field value")} />
             {/if}
           </div>
           <button
             class="icon-btn"
             class:active={field.hidden}
-            title={field.hidden ? "Hidden like a password - click to make it visible" : "Visible - click to hide it like a password"}
+            title={field.hidden ? t("Hidden like a password - click to make it visible") : t("Visible - click to hide it like a password")}
             onclick={() => (field.hidden = !field.hidden)}
           >
             <Icon name={field.hidden ? "eye-off" : "eye"} size={17} />
           </button>
-          <button class="icon-btn" title="Remove field" onclick={() => removeField(i)}><Icon name="trash" size={17} /></button>
+          <button class="icon-btn" title={t("Remove field")} onclick={() => removeField(i)}><Icon name="trash" size={17} /></button>
         </div>
       {/each}
       <div class="add-fields">
-        <button class="btn" onclick={() => addField(false)}><Icon name="plus" size={16} /> Text field</button>
-        <button class="btn" onclick={() => addField(true)}><Icon name="lock" size={16} /> Hidden field</button>
+        <button class="btn" onclick={() => addField(false)}><Icon name="plus" size={16} /> {t("Text field")}</button>
+        <button class="btn" onclick={() => addField(true)}><Icon name="lock" size={16} /> {t("Hidden field")}</button>
       </div>
     </div>
 
-    {#if t.id !== "note"}
+    {#if tpl.id !== "note"}
       <div>
-        <label class="field-label" for="ed-notes">{t.notes}</label>
+        <label class="field-label" for="ed-notes">{tData(tpl.notes)}</label>
         <textarea id="ed-notes" class="input" bind:value={edit.notes} rows="3" spellcheck="false"></textarea>
       </div>
     {/if}
@@ -468,9 +466,9 @@
     {#if error}<p class="error-text">{error}</p>{/if}
   </div>
   {#snippet footer()}
-    <span class="hint keys"><kbd>Ctrl</kbd>+<kbd>S</kbd> to save</span>
-    <button class="btn" onclick={cancel} disabled={busy}>Cancel</button>
-    <button class="btn primary" onclick={save} disabled={busy || !loaded}>{busy ? "Saving…" : "Save"}</button>
+    <span class="hint keys">{#each tParts("{key} to save") as part, i (i)}{#if part.slot}<kbd>Ctrl</kbd>+<kbd>S</kbd>{:else}{part.text}{/if}{/each}</span>
+    <button class="btn" onclick={cancel} disabled={busy}>{t("Cancel")}</button>
+    <button class="btn primary" onclick={save} disabled={busy || !loaded}>{busy ? t("Saving…") : t("Save")}</button>
   {/snippet}
 </Modal>
 
@@ -484,16 +482,16 @@
   .types {
     display: flex;
     flex-wrap: wrap;
-    gap: 5px;
+    gap: 4px;
     margin-top: -4px;
   }
 
   .type-chip {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
+    gap: 4px;
     height: 30px;
-    padding: 0 8px;
+    padding: 0 7px;
     border: 1px solid var(--border);
     border-radius: 15px;
     background: var(--surface);

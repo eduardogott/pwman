@@ -59,7 +59,7 @@
       "nsis": {
         "installMode": "currentUser",
         "installerIcon": "icons/icon.ico",
-        "languages": ["English"],
+        "languages": ["English", "PortugueseBR"],
         "displayLanguageSelector": false
       }
     }

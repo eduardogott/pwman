@@ -6,6 +6,7 @@
   import { ui } from "../lib/ui.svelte";
   import Icon from "../components/Icon.svelte";
   import Modal from "../components/Modal.svelte";
+  import { t, tn } from "../lib/i18n.svelte";
   import PasswordInput from "../components/PasswordInput.svelte";
 
   let { file, close }: { file: MergeFile; close: () => void } = $props();
@@ -39,7 +40,7 @@
       const done = await api.mergeApply();
       ui.setView(done.view);
       const s = done.summary;
-      ui.toast(`Merged ${file.name}: ${s.added.length} added, ${s.updated.length} updated.`);
+      ui.toast(t("Merged {name}: {added} added, {updated} updated.", { name: file.name, added: s.added.length, updated: s.updated.length }));
       close();
     } catch (e) {
       error = errorMessage(e);
@@ -61,12 +62,18 @@
   }
 
   const s = $derived(preview?.summary);
+
+  /** "A, B, C, … and 4 more" */
+  function titles(list: string[]): string {
+    const shown = list.slice(0, SHOWN).join(", ");
+    return list.length > SHOWN ? t("{titles}, … and {n} more", { titles: shown, n: list.length - SHOWN }) : shown;
+  }
   const nothing = $derived(
     !!s && !s.added.length && !s.updated.length && !s.history_added && !s.folders_added.length,
   );
 </script>
 
-<Modal title="Merge another vault" width={600} onclose={cancel} {busy}>
+<Modal title={t("Merge another vault")} width={600} onclose={cancel} {busy}>
   <div class="file">
     <Icon name="merge" size={20} />
     <div>
@@ -78,12 +85,10 @@
   {#if !preview}
     <form id="merge-form" onsubmit={unlock}>
       <p class="intro">
-        Use this when you have a copy of your vault on another computer or a USB stick and changed both copies.
-        Entries from that copy are added to this vault, and the most recent change of each entry wins. Nothing is
-        deleted, and no password is lost: older ones go into the password history.
+        {t("Use this when you have a copy of your vault on another computer or a USB stick and changed both copies. Entries from that copy are added to this vault, and the most recent change of each entry wins. Nothing is deleted, and no password is lost: older ones go into the password history.")}
       </p>
       {#if useKey}
-        <label class="field-label" for="merge-secret">Recovery key of {file.name}</label>
+        <label class="field-label" for="merge-secret">{t("Recovery key of {name}", { name: file.name })}</label>
         <input
           id="merge-secret"
           class="input mono"
@@ -95,59 +100,60 @@
           data-autofocus
         />
       {:else}
-        <label class="field-label" for="merge-secret">Master password of {file.name}</label>
+        <label class="field-label" for="merge-secret">{t("Master password of {name}", { name: file.name })}</label>
         <PasswordInput id="merge-secret" bind:value={secret} autofocus large invalid={error !== null} onenter={unlock} />
       {/if}
       <button type="button" class="btn link switch" onclick={switchMethod}>
-        {useKey ? "Use its master password instead" : "Use its recovery key instead"}
+        {useKey ? t("Use its master password instead") : t("Use its recovery key instead")}
       </button>
       {#if error}<p class="error-text">{error}</p>{/if}
     </form>
   {:else if s}
     {#if nothing}
-      <p class="nothing"><Icon name="check" size={18} /> This vault already has everything from {preview.name}.</p>
+      <p class="nothing"><Icon name="check" size={18} /> {t("This vault already has everything from {name}.", { name: preview.name })}</p>
     {:else}
       <ul class="changes">
         {#if s.added.length}
           <li>
-            <strong>{s.added.length === 1 ? "1 new entry" : `${s.added.length} new entries`}</strong>
-            <span class="titles">{s.added.slice(0, SHOWN).join(", ")}{s.added.length > SHOWN ? `, … and ${s.added.length - SHOWN} more` : ""}</span>
+            <strong>{tn("{n} new entry", "{n} new entries", s.added.length)}</strong>
+            <span class="titles">{titles(s.added)}</span>
           </li>
         {/if}
         {#if s.updated.length}
           <li>
-            <strong>{s.updated.length === 1 ? "1 entry updated" : `${s.updated.length} entries updated`}</strong> with more recent changes from {preview.name}
-            <span class="titles">{s.updated.slice(0, SHOWN).join(", ")}{s.updated.length > SHOWN ? `, … and ${s.updated.length - SHOWN} more` : ""}</span>
+            <strong>{tn("{n} entry updated", "{n} entries updated", s.updated.length)}</strong>
+            {t("with more recent changes from {name}", { name: preview.name })}
+            <span class="titles">{titles(s.updated)}</span>
           </li>
         {/if}
         {#if s.folders_added.length}
-          <li><strong>{s.folders_added.length === 1 ? "1 new folder" : `${s.folders_added.length} new folders`}</strong>
+          <li><strong>{tn("{n} new folder", "{n} new folders", s.folders_added.length)}</strong>
             <span class="titles">{s.folders_added.join(", ")}</span></li>
         {/if}
         {#if s.history_added}
-          <li>{s.history_added === 1 ? "1 entry gets" : `${s.history_added} entries get`} older passwords from the other copy for its password history</li>
+          <li>{tn("{n} entry gets older passwords from the other copy for its password history", "{n} entries get older passwords from the other copy for their password history", s.history_added)}</li>
         {/if}
       </ul>
     {/if}
     <p class="hint stay">
-      {#if s.kept}{s.kept === 1 ? "1 entry is" : `${s.kept} entries are`} more recent here and stay as they are. {/if}
-      {#if s.unchanged}{s.unchanged === 1 ? "1 entry is" : `${s.unchanged} entries are`} the same in both. {/if}
-      {#if s.duplicates}{s.duplicates === 1 ? "1 identical copy" : `${s.duplicates} identical copies`} of entries you already have will be skipped.{/if}
+      {#if s.kept}{tn("{n} entry is more recent here and stays as it is.", "{n} entries are more recent here and stay as they are.", s.kept)} {/if}
+      {#if s.unchanged}{tn("{n} entry is the same in both.", "{n} entries are the same in both.", s.unchanged)} {/if}
+      {#if s.duplicates}{tn("{n} identical copy of an entry you already have will be skipped.", "{n} identical copies of entries you already have will be skipped.", s.duplicates)}{/if}
     </p>
     {#if !nothing}
-      <p class="hint">A backup of this vault is saved first, and {preview.name} itself isn't changed.</p>
+      <p class="hint">{t("A backup of this vault is saved first, and {name} itself isn't changed.", { name: preview.name })}</p>
     {/if}
     {#if error}<p class="error-text">{error}</p>{/if}
   {/if}
 
   {#snippet footer()}
-    <button class="btn" onclick={cancel} disabled={busy}>{nothing ? "Close" : "Cancel"}</button>
+    <button class="btn" onclick={cancel} disabled={busy}>{nothing ? t("Close") : t("Cancel")}</button>
     {#if !preview}
       <button class="btn primary" type="submit" form="merge-form" disabled={!secret.trim() || busy}>
-        {busy ? "Unlocking…" : "Compare"}
+        {busy ? t("Unlocking…") : t("Compare")}
       </button>
     {:else if !nothing}
-      <button class="btn primary" onclick={merge} disabled={busy} data-autofocus>{busy ? "Merging…" : "Merge"}</button>
+      <button class="btn primary" onclick={merge} disabled={busy} data-autofocus>{busy ? t("Merging…") : t("Merge")}</button>
     {/if}
   {/snippet}
 </Modal>

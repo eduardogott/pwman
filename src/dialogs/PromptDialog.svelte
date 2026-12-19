@@ -1,12 +1,13 @@
 <script lang="ts">
   import Modal from "../components/Modal.svelte";
+  import { t } from "../lib/i18n.svelte";
 
   let {
     title,
     label,
     value = "",
     placeholder = "",
-    confirmLabel = "OK",
+    confirmLabel = t("OK"),
     close,
   }: {
     title: string;
@@ -32,7 +33,7 @@
     <input id="prompt-input" class="input" bind:value={text} {placeholder} spellcheck="false" data-autofocus />
   </form>
   {#snippet footer()}
-    <button class="btn" onclick={() => close(null)}>Cancel</button>
+    <button class="btn" onclick={() => close(null)}>{t("Cancel")}</button>
     <button class="btn primary" type="submit" form="prompt-form" disabled={!text.trim()}>{confirmLabel}</button>
   {/snippet}
 </Modal>

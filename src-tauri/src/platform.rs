@@ -1,11 +1,13 @@
-//! Platform specifics: lock on Win+L and screen capture (Windows only).
+//! Platform specifics: lock on Win+L and screen capture (Windows only), and the system language.
 
 #[cfg(windows)]
 mod imp {
     use std::sync::OnceLock;
 
+    use pwman_core::tr;
     use tauri::{AppHandle, Manager};
     use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+    use windows::Win32::Globalization::GetUserDefaultUILanguage;
     use windows::Win32::Graphics::Gdi::{
         BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CAPTUREBLT, CreateCompatibleBitmap, CreateCompatibleDC,
         DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetDIBits, ReleaseDC, SRCCOPY, SelectObject,
@@ -22,6 +24,13 @@ mod imp {
     const SUBCLASS_ID: usize = 0x5057_4D4E; // "PWMN"
 
     static APP: OnceLock<AppHandle> = OnceLock::new();
+
+    /// The Windows display language, as a locale ("pt-BR" for any Portuguese, else "en").
+    pub fn system_locale() -> String {
+        const LANG_PORTUGUESE: u16 = 0x16;
+        let id = unsafe { GetUserDefaultUILanguage() };
+        if id & 0x3ff == LANG_PORTUGUESE { "pt-BR".into() } else { "en".into() }
+    }
 
     unsafe extern "system" fn subclass_proc(
         hwnd: HWND,
@@ -61,7 +70,7 @@ mod imp {
             let w = GetSystemMetrics(SM_CXVIRTUALSCREEN);
             let h = GetSystemMetrics(SM_CYVIRTUALSCREEN);
             if w <= 0 || h <= 0 {
-                return Err("Couldn't find a screen to capture.".into());
+                return Err(tr!("Couldn't find a screen to capture."));
             }
             let screen_dc = GetDC(None);
             let mem_dc = CreateCompatibleDC(Some(screen_dc));
@@ -88,7 +97,7 @@ mod imp {
             let _ = DeleteDC(mem_dc);
             ReleaseDC(None, screen_dc);
             if copied.is_err() || lines == 0 {
-                return Err("Couldn't capture the screen.".into());
+                return Err(tr!("Couldn't capture the screen."));
             }
             // GDI leaves alpha at 0: make the image opaque.
             for px in pixels.chunks_exact_mut(4) {
@@ -101,13 +110,23 @@ mod imp {
 
 #[cfg(not(windows))]
 mod imp {
+    use pwman_core::tr;
     use tauri::AppHandle;
 
     pub fn watch_session_lock(_app: &AppHandle) {}
 
     pub fn capture_screen() -> Result<(usize, usize, Vec<u8>), String> {
-        Err("Scanning the screen is only supported on Windows. Save the QR code as an image instead.".into())
+        Err(tr!("Scanning the screen is only supported on Windows. Save the QR code as an image instead."))
+    }
+
+    /// The locale from the environment (`LC_ALL`, `LC_MESSAGES`, `LANG`), e.g. `pt_BR.UTF-8`.
+    pub fn system_locale() -> String {
+        ["LC_ALL", "LC_MESSAGES", "LANG"]
+            .iter()
+            .filter_map(|v| std::env::var(v).ok())
+            .find(|v| !v.is_empty())
+            .unwrap_or_default()
     }
 }
 
-pub use imp::{capture_screen, watch_session_lock};
+pub use imp::{capture_screen, system_locale, watch_session_lock};

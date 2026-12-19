@@ -1,49 +1,50 @@
 <script lang="ts">
   import { MOD } from "../lib/format";
   import Modal from "../components/Modal.svelte";
+  import { t } from "../lib/i18n.svelte";
 
   let { close }: { close: () => void } = $props();
 
-  const groups: [string, [string, string][]][] = [
+  const groups: [string, [string, string][]][] = $derived([
     [
-      "Entries",
+      t("Entries"),
       [
-        [`${MOD}+N`, "New entry"],
-        ["Enter / " + `${MOD}+E`, "Edit the selected entry"],
-        [`${MOD}+C`, "Copy password"],
-        [`${MOD}+B`, "Copy username"],
-        [`${MOD}+T`, "Copy 2FA code"],
-        [`${MOD}+U`, "Open website"],
-        [`${MOD}+Shift+P`, "Show password in large type"],
-        ["Delete", "Archive (or restore) the selected entry"],
-        ["↑ / ↓", "Move through the list"],
+        [`${MOD}+N`, t("New entry")],
+        ["Enter / " + `${MOD}+E`, t("Edit the selected entry")],
+        [`${MOD}+C`, t("Copy password")],
+        [`${MOD}+B`, t("Copy username")],
+        [`${MOD}+T`, t("Copy 2FA code")],
+        [`${MOD}+U`, t("Open website")],
+        [`${MOD}+Shift+P`, t("Show password in large type")],
+        ["Delete", t("Archive (or restore) the selected entry")],
+        ["↑ / ↓", t("Move through the list")],
       ],
     ],
     [
-      "Vault",
+      t("Vault"),
       [
-        [`${MOD}+F`, "Search"],
-        [`${MOD}+Shift+N`, "New folder"],
-        [`${MOD}+G`, "Password generator"],
-        [`${MOD}+,`, "Settings"],
-        [`${MOD}+P`, "Print emergency sheet"],
-        [`${MOD}+L`, "Lock"],
-        [`${MOD}+O`, "Open another vault"],
-        [`${MOD}+Q`, "Quit"],
-        ["F1", "Keyboard shortcuts"],
+        [`${MOD}+F`, t("Search")],
+        [`${MOD}+Shift+N`, t("New folder")],
+        [`${MOD}+G`, t("Password generator")],
+        [`${MOD}+,`, t("Settings")],
+        [`${MOD}+P`, t("Print emergency sheet")],
+        [`${MOD}+L`, t("Lock")],
+        [`${MOD}+O`, t("Open another vault")],
+        [`${MOD}+Q`, t("Quit")],
+        ["F1", t("Keyboard shortcuts")],
       ],
     ],
-  ];
+  ]);
 </script>
 
-<Modal title="Keyboard shortcuts" width={620} onclose={close} closeOnBackdrop>
+<Modal title={t("Keyboard shortcuts")} width={620} onclose={close} closeOnBackdrop>
   <div class="cols">
-    {#each groups as [name, items] (name)}
+    {#each groups as [name, items], g (g)}
       <section>
         <h3>{name}</h3>
-        {#each items as [keys, what] (what)}
+        {#each items as [keys, what], r (r)}
           <div class="row">
-            <span class="keys">{#each keys.split(" / ") as k, i (i)}{#if i}<span class="or">or</span>{/if}<kbd>{k}</kbd>{/each}</span>
+            <span class="keys">{#each keys.split(" / ") as k, i (i)}{#if i}<span class="or">{t("or")}</span>{/if}<kbd>{k}</kbd>{/each}</span>
             <span>{what}</span>
           </div>
         {/each}
@@ -51,7 +52,7 @@
     {/each}
   </div>
   {#snippet footer()}
-    <button class="btn primary" data-autofocus onclick={close}>Close</button>
+    <button class="btn primary" data-autofocus onclick={close}>{t("Close")}</button>
   {/snippet}
 </Modal>
 

@@ -2,6 +2,7 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import type { LanguageSetting } from "./i18n.svelte";
 import type {
   AppInfo,
   BackupDone,
@@ -53,6 +54,7 @@ export const api = {
   appInfo: () => call<AppInfo>("app_info"),
   appReady: () => call<void>("app_ready"),
   setTheme: (theme: Theme) => call<void>("set_theme", { theme }),
+  setLanguage: (setting: LanguageSetting) => call<AppInfo>("set_language", { setting }),
   activity: () => call<void>("activity"),
   lock: () => call<void>("lock"),
   quit: () => call<void>("quit"),

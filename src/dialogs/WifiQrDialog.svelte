@@ -1,5 +1,6 @@
 <script lang="ts">
   import Modal from "../components/Modal.svelte";
+  import { t } from "../lib/i18n.svelte";
   import Icon from "../components/Icon.svelte";
   import type { QrMatrix } from "../lib/types";
 
@@ -18,19 +19,19 @@
   const side = $derived(qr.size + 2 * QUIET);
 </script>
 
-<Modal title="Join “{title}”" width={420} onclose={close} closeOnBackdrop>
+<Modal title={t("Join “{network}”", { network: title })} width={420} onclose={close} closeOnBackdrop>
   <div class="qr-wrap">
-    <svg class="qr" viewBox="0 0 {side} {side}" role="img" aria-label="QR code to join the Wi-Fi network" shape-rendering="crispEdges">
+    <svg class="qr" viewBox="0 0 {side} {side}" role="img" aria-label={t("QR code to join the Wi-Fi network")} shape-rendering="crispEdges">
       <rect width={side} height={side} fill="#fff" />
       <path d={path} fill="#000" />
     </svg>
   </div>
   <p class="hint">
-    Point a phone's camera at the code to join the network. <Icon name="alert" size={13} /> The code contains the Wi-Fi
-    password: anyone who scans it can join.
+    {t("Point a phone's camera at the code to join the network.")} <Icon name="alert" size={13} />
+    {t("The code contains the Wi-Fi password: anyone who scans it can join.")}
   </p>
   {#snippet footer()}
-    <button class="btn primary" data-autofocus onclick={close}>Done</button>
+    <button class="btn primary" data-autofocus onclick={close}>{t("Done")}</button>
   {/snippet}
 </Modal>
 

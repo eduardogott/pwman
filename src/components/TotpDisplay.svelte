@@ -3,6 +3,7 @@
   import { api } from "../lib/api";
   import { copyTotp } from "../lib/actions";
   import { formatCode } from "../lib/format";
+  import { t, tn } from "../lib/i18n.svelte";
   import type { TotpCode } from "../lib/types";
   import Icon from "./Icon.svelte";
 
@@ -50,10 +51,10 @@
   <span class="error-text">{error}</span>
 {:else if code}
   <div class="totp">
-    <button class="code mono" class:ending={remaining <= 5} title="Click to copy" onclick={() => copyTotp(id)}>
+    <button class="code mono" class:ending={remaining <= 5} title={t("Click to copy")} onclick={() => copyTotp(id)}>
       {formatCode(code.code)}
     </button>
-    <span class="timer" class:ending={remaining <= 5} title="{remaining} seconds left">
+    <span class="timer" class:ending={remaining <= 5} title={tn("{n} second left", "{n} seconds left", remaining)}>
       <svg width="24" height="24" viewBox="0 0 24 24">
         <circle cx="12" cy="12" r={R} fill="none" stroke="var(--surface-alt)" stroke-width="3" />
         <circle
@@ -71,7 +72,7 @@
       </svg>
       <span>{remaining}s</span>
     </span>
-    <button class="icon-btn" title="Copy 2FA code (Ctrl+T)" onclick={() => copyTotp(id)}><Icon name="copy" size={17} /></button>
+    <button class="icon-btn" title={`${t("Copy 2FA code")} (Ctrl+T)`} onclick={() => copyTotp(id)}><Icon name="copy" size={17} /></button>
   </div>
 {/if}
 

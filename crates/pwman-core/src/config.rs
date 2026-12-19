@@ -11,6 +11,7 @@ use serde_json::{Map, Value};
 
 use crate::APP_NAME;
 use crate::generator::{GeneratorOptions, PassphraseOptions};
+use crate::i18n::Language;
 
 const RECENT_LIMIT: usize = 8;
 
@@ -79,6 +80,8 @@ pub struct AppConfig {
     pub recent_vaults: Vec<String>,
     /// system | light | dark
     pub theme: String,
+    /// system | en | pt-BR
+    pub language: String,
     pub generator: GeneratorOptions,
     pub passphrase: PassphraseOptions,
     /// password | passphrase
@@ -93,6 +96,7 @@ impl Default for AppConfig {
             vault_path: String::new(),
             recent_vaults: Vec::new(),
             theme: "system".into(),
+            language: "system".into(),
             generator: GeneratorOptions::default(),
             passphrase: PassphraseOptions::default(),
             generator_mode: "password".into(),
@@ -102,6 +106,11 @@ impl Default for AppConfig {
 }
 
 impl AppConfig {
+    /// The interface language: the setting, or for "system" the given system locale.
+    pub fn effective_language(&self, system_locale: &str) -> Language {
+        Language::from_code(&self.language).unwrap_or_else(|| Language::from_locale(system_locale))
+    }
+
     pub fn effective_vault_path(&self) -> PathBuf {
         if self.vault_path.is_empty() { default_vault_path() } else { resolve_path(&self.vault_path) }
     }
@@ -129,6 +138,7 @@ impl AppConfig {
             .ok()
             .and_then(|raw| serde_json::from_slice::<AppConfig>(&raw).ok())
             .map(|mut c| {
+                c.language = Language::from_code(&c.language).map_or("system", Language::code).into();
                 if !["system", "light", "dark"].contains(&c.theme.as_str()) {
                     c.theme = "system".into();
                 }

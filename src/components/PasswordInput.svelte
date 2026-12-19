@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from "../lib/i18n.svelte";
   import Icon from "./Icon.svelte";
 
   let {
@@ -57,7 +58,7 @@
     type="button"
     class="icon-btn"
     tabindex="-1"
-    title={shown ? "Hide" : "Show"}
+    title={shown ? t("Hide") : t("Show")}
     onclick={() => (shown = !shown)}
     {disabled}
   >
@@ -65,7 +66,7 @@
   </button>
 </div>
 {#if showCaps && caps}
-  <div class="caps">Caps Lock is on</div>
+  <div class="caps">{t("Caps Lock is on")}</div>
 {/if}
 
 <style>

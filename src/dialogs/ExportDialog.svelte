@@ -3,6 +3,7 @@
   import { ui } from "../lib/ui.svelte";
   import Icon from "../components/Icon.svelte";
   import Modal from "../components/Modal.svelte";
+  import { t, tParts } from "../lib/i18n.svelte";
   import PasswordInput from "../components/PasswordInput.svelte";
 
   let { close }: { close: () => void } = $props();
@@ -30,23 +31,24 @@
   }
 </script>
 
-<Modal title="Export to CSV" width={480} onclose={close} {busy}>
+<Modal title={t("Export to CSV")} width={480} onclose={close} {busy}>
   <div class="danger-box">
     <Icon name="alert" size={20} />
     <p>
-      The exported file will contain <strong>all your passwords in plain text</strong>. Anyone who can read it can log in
-      to your accounts. Delete it as soon as you are done.
+      {#each tParts("The exported file will contain {all}. Anyone who can read it can log in to your accounts. Delete it as soon as you are done.") as part, i (i)}{#if part.slot}<strong>{t("all your passwords in plain text")}</strong>{:else}{part.text}{/if}{/each}
     </p>
   </div>
-  <p class="hint">For a safe copy, use <em>File → Save encrypted backup copy</em> instead.</p>
+  <p class="hint">
+    {#each tParts("For a safe copy, use {menu} instead.") as part, i (i)}{#if part.slot}<em>{t("File")} → {t("Save encrypted backup copy…")}</em>{:else}{part.text}{/if}{/each}
+  </p>
   <div class="pw">
-    <label class="field-label" for="export-pw">Enter your master password to continue</label>
+    <label class="field-label" for="export-pw">{t("Enter your master password to continue")}</label>
     <PasswordInput id="export-pw" bind:value={password} autofocus invalid={error !== null} onenter={run} />
     {#if error}<p class="error-text err">{error}</p>{/if}
   </div>
   {#snippet footer()}
-    <button class="btn" onclick={close} disabled={busy}>Cancel</button>
-    <button class="btn danger" onclick={run} disabled={!password || busy}>Export…</button>
+    <button class="btn" onclick={close} disabled={busy}>{t("Cancel")}</button>
+    <button class="btn danger" onclick={run} disabled={!password || busy}>{t("Export…")}</button>
   {/snippet}
 </Modal>
 
