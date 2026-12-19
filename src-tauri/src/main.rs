@@ -11,18 +11,18 @@ mod state;
 
 use std::time::Duration;
 
-use pwman_core::config::AppConfig;
+use pwman_core::config::{self, AppConfig};
 use tauri::{AppHandle, Manager, RunEvent, WindowEvent};
 
 use crate::state::AppState;
 
 /// Show and focus the main window (it is created hidden).
 pub fn show_main_window(app: &AppHandle) {
-    if let Some(window) = app.get_webview_window("main") {
-        if !window.is_visible().unwrap_or(true) {
-            let _ = window.show();
-            let _ = window.set_focus();
-        }
+    if let Some(window) = app.get_webview_window("main")
+        && !window.is_visible().unwrap_or(true)
+    {
+        let _ = window.show();
+        let _ = window.set_focus();
     }
 }
 
@@ -33,21 +33,23 @@ fn main() {
     let mut builder = tauri::Builder::default();
     if self_test.is_none() {
         // Must be the first plugin: a second launch just focuses the running window.
-        builder = builder
-            .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
-                if let Some(window) = app.get_webview_window("main") {
-                    let _ = window.unminimize();
-                    let _ = window.show();
-                    let _ = window.set_focus();
-                }
-            }))
-            .plugin(
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.unminimize();
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
+        }));
+        // In portable mode nothing is written to the user's profile, so the window size isn't remembered.
+        if config::portable_root().is_none() {
+            builder = builder.plugin(
                 tauri_plugin_window_state::Builder::default()
                     .with_state_flags(
                         tauri_plugin_window_state::StateFlags::all() - tauri_plugin_window_state::StateFlags::VISIBLE,
                     )
                     .build(),
             );
+        }
     }
 
     let app = builder
@@ -107,6 +109,10 @@ fn main() {
             commands::import_cancel,
             commands::verify_master_password,
             commands::export_csv,
+            commands::merge_pick,
+            commands::merge_unlock,
+            commands::merge_apply,
+            commands::merge_cancel,
             commands::backup_copy,
             commands::snooze_backup_reminder,
             commands::open_backups_folder,
@@ -115,6 +121,12 @@ fn main() {
             commands::self_test_report,
         ])
         .setup(move |app| {
+            let mut window = tauri::WebviewWindowBuilder::from_config(app.handle(), &app.config().app.windows[0])?;
+            if let Some(root) = config::portable_root() {
+                // The WebView's own data (cache, local storage) stays next to the app too.
+                window = window.data_directory(root.join("Data").join("WebView"));
+            }
+            window.build()?;
             let handle = app.handle().clone();
             platform::watch_session_lock(&handle);
             state::start_auto_lock(handle.clone());

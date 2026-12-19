@@ -27,6 +27,8 @@ pub struct Inner {
     /// A freshly created recovery key, until the user has saved it.
     pub recovery_key: Option<Zeroizing<String>>,
     pub pending_import: Option<PendingImport>,
+    /// Another vault, unlocked to be merged into this one (dropping it wipes it).
+    pub pending_merge: Option<Vault>,
 }
 
 impl Inner {
@@ -88,6 +90,7 @@ pub fn lock_vault(app: &AppHandle, reason: Option<&str>) {
         inner.pending_recovery = None;
         inner.recovery_key = None;
         inner.pending_import = None;
+        inner.pending_merge = None;
         had
     };
     strength::clear_cache();

@@ -47,6 +47,7 @@ export interface AppInfo {
   theme: Theme;
   unlocked: boolean;
   data_dir: string;
+  portable: boolean;
   self_test: boolean;
   generator: GeneratorSettings;
   templates: Template[];
@@ -306,6 +307,26 @@ export interface Generated {
   value: string;
   entropy_bits: number;
   report: StrengthReport;
+}
+
+export interface MergeSummary {
+  added: string[];
+  updated: string[];
+  kept: number;
+  history_added: number;
+  unchanged: number;
+  duplicates: number;
+  folders_added: string[];
+}
+
+export interface MergeFile {
+  path: string;
+  name: string;
+}
+
+export interface MergePreview {
+  name: string;
+  summary: MergeSummary;
 }
 
 export interface QrMatrix {

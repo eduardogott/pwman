@@ -1,0 +1,25 @@
+PwMan portable
+==============
+
+Because this file is here, PwMan keeps everything (your vault, its backups and settings) in the
+Data folder next to PwMan.exe, and writes nothing to this computer's user profile. You can keep
+this folder on a USB stick and run PwMan from there.
+
+To use the normal folder (%APPDATA%\PwMan) instead, delete this file.
+
+PwMan needs the Microsoft Edge WebView2 runtime, which comes with Windows 11 and with Windows 10
+with current updates. Only one PwMan window runs at a time: close an installed PwMan before
+starting this one.
+
+
+PwMan portátil
+==============
+
+Como este arquivo está aqui, o PwMan guarda tudo (seu cofre, os backups e as configurações) na
+pasta Data ao lado do PwMan.exe e não grava nada no perfil de usuário deste computador. Você pode
+manter esta pasta num pendrive e usar o PwMan a partir dele.
+
+Para usar a pasta normal (%APPDATA%\PwMan), apague este arquivo.
+
+O PwMan precisa do Microsoft Edge WebView2, que já vem no Windows 11 e no Windows 10 atualizado.
+Só uma janela do PwMan funciona por vez: feche o PwMan instalado antes de abrir este.

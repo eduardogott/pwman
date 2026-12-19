@@ -295,10 +295,10 @@ pub fn evaluate(password: &str, ctx: &Context<'_>) -> StrengthReport {
     if !missing.is_empty() && s_strength < 90 {
         feedback.push(format!("Add {}.", missing.join(", ")));
     }
-    if let (Some(_), Some(d)) = (s_age, days) {
-        if d >= i64::from(ctx.max_age_days) {
-            feedback.push(format!("Password is {d} days old - consider changing it."));
-        }
+    if let (Some(_), Some(d)) = (s_age, days)
+        && d >= i64::from(ctx.max_age_days)
+    {
+        feedback.push(format!("Password is {d} days old - consider changing it."));
     }
     if s_strength < 80 {
         for s in &result.suggestions {

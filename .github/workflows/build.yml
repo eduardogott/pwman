@@ -133,6 +133,37 @@ jobs:
           Get-Content "$env:RUNNER_TEMP\selftest.txt"
           if ($p.ExitCode -ne 0) { throw "self-test failed ($($p.ExitCode))" }
 
+      - name: Portable zip
+        shell: pwsh
+        run: |
+          $version = "${{ steps.build.outputs.version }}"
+          $dir = "$env:RUNNER_TEMP\portable\PwMan"
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          Copy-Item target\release\PwMan.exe $dir
+          Copy-Item packaging\portable.txt $dir
+          Copy-Item LICENSE "$dir\LICENSE.txt"
+          Compress-Archive -Path $dir -DestinationPath "dist-installer\PwMan-Portable-$version.zip"
+          Get-ChildItem dist-installer\*.zip | ForEach-Object { "{0}  {1:N1} MB" -f $_.Name, ($_.Length / 1MB) }
+
+      - name: Test the portable version (nothing written to the user profile)
+        shell: pwsh
+        run: |
+          $zip = Get-ChildItem dist-installer\PwMan-Portable-*.zip | Select-Object -First 1
+          $root = "$env:RUNNER_TEMP\portable-test"
+          Expand-Archive $zip.FullName -DestinationPath $root
+          $exe = "$root\PwMan\PwMan.exe"
+          $profileDirs = "$env:LOCALAPPDATA\app.pwman.desktop", "$env:APPDATA\app.pwman.desktop", "$env:APPDATA\PwMan"
+          # The earlier self-test of the normal build left its WebView cache there.
+          $profileDirs | ForEach-Object { Remove-Item -Recurse -Force $_ -ErrorAction SilentlyContinue }
+          $p = Start-Process -FilePath $exe -ArgumentList "--self-test", "$env:RUNNER_TEMP\portable-report.txt" -Wait -PassThru
+          $report = Get-Content "$env:RUNNER_TEMP\portable-report.txt" -Raw
+          $report
+          if ($p.ExitCode -ne 0) { throw "portable self-test failed ($($p.ExitCode))" }
+          if ($report -notmatch "INFO portable: yes") { throw "the portable copy didn't run in portable mode" }
+          if (-not (Test-Path "$root\PwMan\Data\WebView")) { throw "the WebView data isn't next to PwMan.exe" }
+          foreach ($dir in $profileDirs) { if (Test-Path $dir) { throw "portable mode wrote to $dir" } }
+          "Portable mode OK"
+
       - name: Test install, run and uninstall
         shell: pwsh
         run: |
@@ -161,9 +192,30 @@ jobs:
 
       - uses: actions/upload-artifact@v5
         with:
-          name: PwMan-Setup-${{ steps.build.outputs.version }}
-          path: dist-installer/PwMan-Setup-*.exe
+          name: PwMan-${{ steps.build.outputs.version }}
+          path: |
+            dist-installer/PwMan-Setup-*.exe
+            dist-installer/PwMan-Portable-*.zip
           if-no-files-found: error
+
+  audit:
+    name: Dependency audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny@0.22.3
+      # Known vulnerabilities (RustSec), licences and sources of the Rust dependencies (deny.toml).
+      - name: cargo deny (app)
+        run: cargo deny --locked check
+      - name: cargo deny (fuzzing tools)
+        run: cargo deny --locked --manifest-path fuzz/Cargo.toml check advisories
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - name: npm audit
+        run: npm audit --audit-level=high
 
   fuzz:
     name: Fuzz the parsers
@@ -199,7 +251,7 @@ jobs:
 
   release:
     name: GitHub release
-    needs: [version, linux, windows, fuzz]
+    needs: [version, linux, windows, audit, fuzz]
     if: needs.version.outputs.release == 'true'
     runs-on: ubuntu-latest
     concurrency:
@@ -228,13 +280,33 @@ jobs:
           merge-multiple: true
       # Creates the tag on this commit if it doesn't exist yet (a tag made with the workflow's
       # token doesn't start another run).
+      - name: Checksums
+        if: steps.notes.outputs.skip != 'true'
+        working-directory: dist
+        run: |
+          sha256sum PwMan-Setup-*.exe PwMan-Portable-*.zip > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          {
+            echo
+            echo "## Checksums (SHA-256)"
+            echo
+            echo 'To check a download, run `Get-FileHash <file>` in PowerShell and compare the hash with the one below'
+            echo '(upper or lower case doesn'"'"'t matter). The same list is in `SHA256SUMS.txt`.'
+            echo
+            echo '```'
+            cat SHA256SUMS.txt
+            echo '```'
+          } >> "$RUNNER_TEMP/notes.md"
       - uses: softprops/action-gh-release@v2
         if: steps.notes.outputs.skip != 'true'
         with:
           tag_name: ${{ env.TAG }}
           target_commitish: ${{ github.sha }}
           name: PwMan ${{ env.TAG }}
-          files: dist/PwMan-Setup-*.exe
+          files: |
+            dist/PwMan-Setup-*.exe
+            dist/PwMan-Portable-*.zip
+            dist/SHA256SUMS.txt
           fail_on_unmatched_files: true
           body_path: ${{ runner.temp }}/notes.md
           generate_release_notes: true

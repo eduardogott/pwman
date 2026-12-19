@@ -82,6 +82,24 @@ fn check_vault(dir: &std::path::Path) -> Check {
     Ok(format!("create {} ms, unlock {} ms", created.as_millis(), unlock_time.as_millis()))
 }
 
+/// Merge a second copy of a vault (as if from another computer) into the first.
+fn check_merge(dir: &std::path::Path) -> Check {
+    let desktop_path = dir.join("desktop.pwm");
+    let laptop_path = dir.join("laptop.pwm");
+    let (mut desktop, _) =
+        Vault::create(&desktop_path, "self-test password", &KdfParams::default()).map_err(|e| e.to_string())?;
+    desktop.add(Entry::new("Shared"));
+    desktop.save().map_err(|e| e.to_string())?;
+    desktop.save_copy(&laptop_path).map_err(|e| e.to_string())?;
+    let mut laptop = Vault::unlock(&laptop_path, "self-test password").map_err(|e| e.to_string())?;
+    laptop.add(Entry::new("Laptop only"));
+    let summary = desktop.merge_from(&laptop.entries, &laptop.folders);
+    if summary.added != ["Laptop only"] || summary.unchanged != 1 || desktop.entries.len() != 2 {
+        return Err(format!("unexpected result {summary:?}"));
+    }
+    Ok("1 added, 1 unchanged".into())
+}
+
 fn check_totp() -> Check {
     let cfg = TotpConfig { digits: 8, ..TotpConfig::new("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ") };
     let code = totp::generate_at(&cfg, 59)?;
@@ -130,10 +148,16 @@ pub fn start(app: AppHandle, test: Arc<SelfTest>) {
     std::thread::spawn(move || {
         let _ = std::fs::create_dir_all(&test.data_dir);
         let data_dir = test.data_dir.clone();
+        let merge_dir = test.data_dir.clone();
         let mut lines = Vec::new();
         let mut all_ok = true;
-        let checks: [(&str, CheckFn); 5] = [
+        lines.push(match pwman_core::config::portable_root() {
+            Some(root) => format!("INFO portable: yes, data in {}", root.join("Data").display()),
+            None => "INFO portable: no".into(),
+        });
+        let checks: [(&str, CheckFn); 6] = [
             ("vault", Box::new(move || check_vault(&data_dir))),
+            ("merge", Box::new(move || check_merge(&merge_dir))),
             ("totp", Box::new(check_totp)),
             ("generator", Box::new(check_generator)),
             ("csv", Box::new(check_csv)),

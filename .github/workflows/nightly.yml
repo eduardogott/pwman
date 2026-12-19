@@ -1,0 +1,99 @@
+# Every night: fuzz each parser for 20 minutes, continuing from the inputs earlier nights found,
+# and check the dependencies for newly published security advisories. GitHub emails the repository
+# owner when a scheduled run fails. Scheduled runs use the workflow on the default branch.
+name: Nightly
+
+on:
+  schedule:
+    - cron: "17 3 * * *" # 03:17 UTC
+  workflow_dispatch:
+    inputs:
+      minutes:
+        description: Minutes per fuzz target
+        default: "20"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly
+  cancel-in-progress: false
+
+jobs:
+  fuzz:
+    name: Fuzz ${{ matrix.target }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [vault_file, vault_contents, csv_import, otpauth, text_fields, vault_merge]
+    env:
+      NIGHTLY: nightly-2026-12-01
+      TARGET: ${{ matrix.target }}
+      MINUTES: ${{ inputs.minutes || '20' }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Nightly toolchain and cargo-fuzz
+        run: |
+          rustup toolchain install "$NIGHTLY" --profile minimal
+          cargo install cargo-fuzz --version 0.13.2 --locked
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: fuzz
+          shared-key: nightly-fuzz
+          save-if: ${{ matrix.target == 'vault_file' }}
+      # The corpus is what libFuzzer has learned so far: inputs that each reach new code. Each night
+      # starts from the previous night's corpus, so the search goes deeper over time.
+      - name: Restore the corpus
+        uses: actions/cache/restore@v4
+        with:
+          path: fuzz/corpus/${{ matrix.target }}
+          key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}
+          restore-keys: fuzz-corpus-${{ matrix.target }}-
+      - name: Build
+        working-directory: fuzz
+        run: cargo "+$NIGHTLY" fuzz build "$TARGET"
+      - name: Fuzz for ${{ env.MINUTES }} minutes
+        id: fuzz
+        working-directory: fuzz
+        run: |
+          mkdir -p "corpus/$TARGET"
+          echo "Corpus before: $(ls "corpus/$TARGET" | wc -l) inputs"
+          cargo "+$NIGHTLY" fuzz run "$TARGET" "corpus/$TARGET" "seeds/$TARGET" -- \
+            -max_total_time=$((MINUTES * 60)) -rss_limit_mb=2048 -timeout=60 -print_final_stats=1
+      - name: Minimize the corpus
+        working-directory: fuzz
+        run: |
+          cargo "+$NIGHTLY" fuzz cmin "$TARGET" "corpus/$TARGET"
+          echo "Corpus after: $(ls "corpus/$TARGET" | wc -l) inputs, $(du -sh "corpus/$TARGET" | cut -f1)"
+      - name: Save the corpus
+        if: always() && steps.fuzz.outcome != 'skipped'
+        uses: actions/cache/save@v4
+        with:
+          path: fuzz/corpus/${{ matrix.target }}
+          key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}
+      - name: Keep the failing input
+        if: failure()
+        uses: actions/upload-artifact@v5
+        with:
+          name: fuzz-failure-${{ matrix.target }}
+          path: fuzz/artifacts/${{ matrix.target }}
+
+  audit:
+    name: Dependency audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny@0.22.3
+      - name: Rust advisories (app)
+        run: cargo deny --locked check advisories
+      - name: Rust advisories (fuzz targets)
+        run: cargo deny --locked --manifest-path fuzz/Cargo.toml check advisories
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - name: npm advisories
+        run: npm audit --audit-level=high

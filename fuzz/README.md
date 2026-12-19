@@ -11,6 +11,7 @@ random and mutated input at each of them with [cargo-fuzz](https://github.com/ru
 | `csv_import` | CSV exports from browsers and other password managers, in any encoding | Export → import keeps every entry |
 | `otpauth` | 2FA setup codes: `otpauth://` links, Google Authenticator exports, bare keys | Every accepted code yields a 2FA code and survives PwMan's own link |
 | `text_fields` | Recovery keys, dates, folders, tags, entry types | Normalizing twice changes nothing |
+| `vault_merge` | Two decrypted vaults separated by a NUL byte, merged as **File → Merge another vault** does | No entry or current password is lost; merging again changes nothing; the result saves and loads unchanged |
 
 ## Running
 
@@ -32,7 +33,12 @@ cargo +nightly-2026-12-01 fuzz run csv_import artifacts/csv_import/crash-...
 
 When a failure is fixed, copy its input into `seeds/<target>/` as a regression case.
 
-CI (`.github/workflows/build.yml`, job `fuzz`) runs every target for a minute on each push.
+CI (`.github/workflows/build.yml`, job `fuzz`) runs every target for a minute on each push. Every night,
+`.github/workflows/nightly.yml` runs each target for 20 minutes (in parallel), starting from the corpus the
+previous nights built up (kept in the GitHub Actions cache and minimized with `cargo fuzz cmin` after each
+run), so the search goes a little deeper each night. A failing input is attached to the run as an artifact
+named `fuzz-failure-<target>`. To start a run by hand, with a different length: **Actions → Nightly → Run
+workflow**.
 
 ## Found so far
 

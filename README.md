@@ -157,7 +157,7 @@ capture your master password; no password manager can protect against a compromi
 
 ## Build from source
 
-Requirements: [Rust](https://rustup.rs) (stable, 1.85 or newer) and [Node.js](https://nodejs.org) 22.
+Requirements: [Rust](https://rustup.rs) (stable, 1.88 or newer) and [Node.js](https://nodejs.org) 22.
 On Linux you also need the WebKitGTK development packages
 (`libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev` on Ubuntu).
 

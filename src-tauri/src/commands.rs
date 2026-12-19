@@ -9,6 +9,7 @@ use std::time::Duration;
 use pwman_core::config;
 use pwman_core::crypto::KdfParams;
 use pwman_core::generator::{self, GeneratorOptions, PassphraseOptions};
+use pwman_core::merge::MergeSummary;
 use pwman_core::models::{CustomField, Entry, format_iso, normalize_template, now_iso};
 use pwman_core::strength::{self, Context, StrengthReport};
 use pwman_core::vault::FILE_SUFFIX;
@@ -176,6 +177,8 @@ pub struct AppInfo {
     pub theme: String,
     pub unlocked: bool,
     pub data_dir: String,
+    /// Running from a folder with `portable.txt` next to `PwMan.exe`.
+    pub portable: bool,
     pub self_test: bool,
     pub generator: GeneratorSettings,
     pub templates: &'static [templates::Template],
@@ -202,13 +205,14 @@ fn app_info_from(state: &AppState) -> AppInfo {
         vault_path: path.to_string_lossy().into_owned(),
         recent: inner
             .config
-            .recent_vaults
+            .recent_paths()
             .iter()
-            .map(|p| RecentVault { path: p.clone(), name: stem(Path::new(p)), exists: Path::new(p).is_file() })
+            .map(|p| RecentVault { path: p.to_string_lossy().into_owned(), name: stem(p), exists: p.is_file() })
             .collect(),
         theme: inner.config.theme.clone(),
         unlocked: inner.vault.is_some(),
         data_dir: config::data_dir().to_string_lossy().into_owned(),
+        portable: config::portable_root().is_some(),
         self_test: state.self_test.is_some(),
         generator: GeneratorSettings {
             mode: inner.config.generator_mode.clone(),
@@ -322,7 +326,7 @@ pub fn select_vault(app: AppHandle, path: String) -> AppInfo {
 pub fn forget_recent_vault(state: State<'_, AppState>, path: String) -> AppInfo {
     {
         let mut inner = state.lock();
-        inner.config.recent_vaults.retain(|p| *p != path);
+        inner.config.forget_vault(Path::new(&path));
         inner.save_config();
     }
     app_info_from(&state)
@@ -708,11 +712,11 @@ pub fn move_entries(state: State<'_, AppState>, ids: Vec<String>, folder: String
     mutate(&state, |vault| {
         let folder = pwman_core::models::normalize_folder(&folder);
         for id in &ids {
-            if let Some(e) = vault.get_mut(id) {
-                if e.folder != folder {
-                    e.folder = folder.clone();
-                    e.touch();
-                }
+            if let Some(e) = vault.get_mut(id)
+                && e.folder != folder
+            {
+                e.folder = folder.clone();
+                e.touch();
             }
         }
         Ok(())
@@ -1064,6 +1068,88 @@ pub fn export_csv(app: AppHandle, password: String) -> CmdResult<Option<String>>
 pub struct BackupDone {
     pub message: String,
     pub view: VaultView,
+}
+
+// --------------------------------------------------------------------------- merging another vault
+
+#[derive(Serialize)]
+pub struct MergeFile {
+    pub path: String,
+    pub name: String,
+}
+
+#[derive(Serialize)]
+pub struct MergePreview {
+    pub name: String,
+    pub summary: MergeSummary,
+}
+
+#[derive(Serialize)]
+pub struct MergeDone {
+    pub summary: MergeSummary,
+    pub view: VaultView,
+}
+
+fn same_file(a: &Path, b: &Path) -> bool {
+    match (a.canonicalize(), b.canonicalize()) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => a == b,
+    }
+}
+
+/// Choose the other copy of the vault (from another computer, a USB stick or a backup).
+#[tauri::command(async)]
+pub fn merge_pick(app: AppHandle) -> CmdResult<Option<MergeFile>> {
+    let current = app.state::<AppState>().lock().vault()?.path().to_path_buf();
+    let mut dialog = file_dialog(&app)
+        .set_title("Merge another vault")
+        .add_filter("PwMan vault", &[FILE_SUFFIX])
+        .add_filter("All files", &["*"]);
+    if let Some(dir) = current.parent().filter(|d| d.is_dir()) {
+        dialog = dialog.set_directory(dir);
+    }
+    let Some(path) = picked(dialog.blocking_pick_file()) else { return Ok(None) };
+    if same_file(&path, &current) {
+        return Err("That is the vault you have open. Choose the other copy, for example the one from your other \
+                    computer or a USB stick."
+            .into());
+    }
+    Ok(Some(MergeFile { name: stem(&path), path: path.to_string_lossy().into_owned() }))
+}
+
+/// Unlock the other vault with its own master password or recovery key and preview the merge.
+#[tauri::command(async)]
+pub fn merge_unlock(app: AppHandle, path: String, secret: String, recovery: bool) -> CmdResult<MergePreview> {
+    let secret = Zeroizing::new(secret);
+    let path = PathBuf::from(path);
+    if same_file(&path, app.state::<AppState>().lock().vault()?.path()) {
+        return Err("That is the vault you have open.".into());
+    }
+    let other = if recovery { Vault::unlock_with_recovery_key(&path, &secret) } else { Vault::unlock(&path, &secret) }?;
+    let state = app.state::<AppState>();
+    let mut inner = state.lock();
+    let summary = inner.vault()?.preview_merge(&other.entries, &other.folders);
+    inner.pending_merge = Some(other);
+    Ok(MergePreview { name: stem(&path), summary })
+}
+
+#[tauri::command(async)]
+pub fn merge_apply(app: AppHandle) -> CmdResult<MergeDone> {
+    let state = app.state::<AppState>();
+    let mut inner = state.lock();
+    let other = inner.pending_merge.take().ok_or("Nothing to merge.")?;
+    let vault = inner.vault_mut()?;
+    let summary = vault.merge_from(&other.entries, &other.folders);
+    drop(other);
+    if !summary.is_empty() {
+        vault.save_with_fresh_backup().map_err(save_failed)?;
+    }
+    Ok(MergeDone { summary, view: dto::vault_view(vault) })
+}
+
+#[tauri::command(async)]
+pub fn merge_cancel(state: State<'_, AppState>) {
+    state.lock().pending_merge = None;
 }
 
 /// "Remind me later" on the backup reminder: ask again in a week.

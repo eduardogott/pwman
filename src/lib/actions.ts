@@ -12,6 +12,7 @@ import ExportDialog from "../dialogs/ExportDialog.svelte";
 import GeneratorDialog from "../dialogs/GeneratorDialog.svelte";
 import HistoryDialog from "../dialogs/HistoryDialog.svelte";
 import ImportDialog from "../dialogs/ImportDialog.svelte";
+import MergeDialog from "../dialogs/MergeDialog.svelte";
 import LargeTypeDialog from "../dialogs/LargeTypeDialog.svelte";
 import MoveToFolderDialog from "../dialogs/MoveToFolderDialog.svelte";
 import NewRecoveryKeyDialog from "../dialogs/NewRecoveryKeyDialog.svelte";
@@ -351,6 +352,13 @@ export async function importCsv() {
   if (!ui.unlocked) return;
   const preview = await guard(() => api.importPick());
   if (preview) await ui.open(ImportDialog, { preview });
+}
+
+/** Merge another copy of the vault (from another computer, a USB stick or a backup). */
+export async function mergeVault() {
+  if (!ui.unlocked) return;
+  const file = await guard(() => api.mergePick());
+  if (file) await ui.open(MergeDialog, { file });
 }
 
 export async function exportCsv() {

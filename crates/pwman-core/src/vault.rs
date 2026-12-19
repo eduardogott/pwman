@@ -33,6 +33,7 @@ use serde_json::{Map, Value};
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::crypto::{self, CryptoError, KdfParams, Key};
+use crate::merge::{self, MergeSummary};
 use crate::models::{
     Entry, FOLDER_SEP, VaultSettings, fold, folder_ancestors, in_folder, normalize_folder, normalize_tags, now_iso,
 };
@@ -570,6 +571,13 @@ impl Vault {
     }
 
     /// Write an encrypted copy of the vault (same passwords) to another location.
+    /// Save, first copying the file as it is now to the backups folder even if that already
+    /// happened this session. Used before big changes such as a merge.
+    pub fn save_with_fresh_backup(&mut self) -> Result<()> {
+        self.backed_up_this_session = false;
+        self.save()
+    }
+
     pub fn save_copy(&self, target: &Path) -> Result<()> {
         let data = self.serialize_with(&self.header)?;
         self.verify_serialized(&data)?;
@@ -654,6 +662,24 @@ impl Vault {
             e.touch();
         }
         true
+    }
+
+    // ---------------------------------------------------------------- merging
+
+    /// Merge another vault's entries and folders into this one; see [`crate::merge`].
+    pub fn merge_from(&mut self, entries: &[Entry], folders: &[String]) -> MergeSummary {
+        merge::merge_into(&mut self.entries, &mut self.folders, entries, folders)
+    }
+
+    /// What [`Vault::merge_from`] would do, without changing anything.
+    pub fn preview_merge(&self, entries: &[Entry], folders: &[String]) -> MergeSummary {
+        let mut copy = self.entries.clone();
+        let mut copy_folders = self.folders.clone();
+        let summary = merge::merge_into(&mut copy, &mut copy_folders, entries, folders);
+        for e in &mut copy {
+            e.wipe();
+        }
+        summary
     }
 
     // ---------------------------------------------------------------- folders & tags
@@ -1065,6 +1091,36 @@ mod tests {
         assert_eq!(again.get(&id1).unwrap().tags, ["ssh", "production"]);
         assert_eq!(again.delete_tag("SSH"), 1);
         assert_eq!(again.get(&id1).unwrap().tags, ["production"]);
+    }
+
+    #[test]
+    fn merge_a_copy_from_another_computer() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut desktop, _) = make_vault(dir.path());
+        desktop.add(Entry { password: "a".into(), ..Entry::new("Shared") });
+        desktop.save().unwrap();
+        let laptop_path = dir.path().join("laptop.pwm");
+        desktop.save_copy(&laptop_path).unwrap();
+
+        let mut laptop = Vault::unlock(&laptop_path, PW).unwrap();
+        laptop.add(Entry::new("Only on the laptop"));
+        laptop.add_folder("Travel").unwrap();
+        laptop.save().unwrap();
+        desktop.add(Entry::new("Only on the desktop"));
+
+        let preview = desktop.preview_merge(&laptop.entries, &laptop.folders);
+        assert_eq!(preview.added, ["Only on the laptop"]);
+        assert_eq!(desktop.entries.len(), 2, "a preview changes nothing");
+        let summary = desktop.merge_from(&laptop.entries, &laptop.folders);
+        assert_eq!(summary, preview);
+        assert_eq!((summary.unchanged, summary.folders_added.len()), (1, 1));
+        desktop.save().unwrap();
+
+        let reopened = Vault::unlock(&dir.path().join("v.pwm"), PW).unwrap();
+        let mut titles: Vec<&str> = reopened.entries.iter().map(|e| e.title.as_str()).collect();
+        titles.sort_unstable();
+        assert_eq!(titles, ["Only on the desktop", "Only on the laptop", "Shared"]);
+        assert_eq!(reopened.all_folders(), ["Travel"]);
     }
 
     #[test]

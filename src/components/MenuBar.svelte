@@ -22,6 +22,7 @@
           { label: "New entry", icon: "plus", shortcut: `${MOD}+N`, action: () => A.newEntry(), disabled: !unlocked },
           { label: "New folder…", icon: "folder-plus", shortcut: `${MOD}+Shift+N`, action: () => A.newFolder(), disabled: !unlocked },
           { separator: true },
+          { label: "Merge another vault…", icon: "merge", action: A.mergeVault, disabled: !unlocked },
           { label: "Import from CSV…", icon: "import", action: A.importCsv, disabled: !unlocked },
           { label: "Export to CSV…", icon: "export", action: A.exportCsv, disabled: !unlocked },
           { label: "Save encrypted backup copy…", icon: "export", action: A.backupCopy, disabled: !unlocked },

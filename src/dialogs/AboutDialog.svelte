@@ -25,6 +25,12 @@
       <code class="selectable">{ui.info?.data_dir}</code>
       <button class="btn" onclick={openDataFolder}>Open</button>
     </div>
+    {#if ui.info?.portable}
+      <p class="hint portable">
+        Portable mode: everything is kept in this folder next to PwMan.exe, nothing in your user profile. Delete
+        portable.txt next to PwMan.exe to use the normal folder instead.
+      </p>
+    {/if}
   </div>
   <p class="hint">
     Copyright (c) 2026 eduardogott. Source code: github.com/eduardogott/pwman.
@@ -37,6 +43,10 @@
 </Modal>
 
 <style>
+  .portable {
+    margin-top: 6px;
+  }
+
   .head {
     display: flex;
     align-items: center;

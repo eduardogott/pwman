@@ -31,10 +31,11 @@ mod imp {
         _id: usize,
         _data: usize,
     ) -> LRESULT {
-        if msg == WM_WTSSESSION_CHANGE && wparam.0 == WTS_SESSION_LOCK {
-            if let Some(app) = APP.get() {
-                crate::state::on_system_lock(app);
-            }
+        if msg == WM_WTSSESSION_CHANGE
+            && wparam.0 == WTS_SESSION_LOCK
+            && let Some(app) = APP.get()
+        {
+            crate::state::on_system_lock(app);
         }
         unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
     }
