@@ -37,7 +37,9 @@ pub fn decode_pixels(width: usize, height: usize, pixels: &[u8], bgra: bool) -> 
     }
     let (ri, bi) = if bgra { (2, 0) } else { (0, 2) };
     let luma: Vec<u8> = pixels
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .map(|p| {
             let (r, g, b, a) = (u32::from(p[ri]), u32::from(p[1]), u32::from(p[bi]), u32::from(p[3]));
             let y = (r * 299 + g * 587 + b * 114) / 1000;
