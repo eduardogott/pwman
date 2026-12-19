@@ -3,6 +3,7 @@
   import { api, errorMessage } from "../lib/api";
   import type { Generated, GeneratorOptions, GeneratorSettings, PassphraseOptions } from "../lib/types";
   import { ui } from "../lib/ui.svelte";
+  import { t } from "../lib/i18n.svelte";
   import ColoredText from "../components/ColoredText.svelte";
   import Icon from "../components/Icon.svelte";
   import Modal from "../components/Modal.svelte";
@@ -65,7 +66,7 @@
   async function copy() {
     if (!result) return;
     try {
-      ui.toast(await api.copyText(result.value, mode === "password" ? "Password" : "Passphrase"));
+      ui.toast(await api.copyText(result.value, mode === "password" ? t("Password") : t("Passphrase")));
     } catch (e) {
       ui.error(e);
     }
@@ -78,23 +79,23 @@
     }
   }
 
-  const classes = [
-    { key: "upper", label: "Upper case (A-Z)", use: "use_upper", min: "min_upper" },
-    { key: "lower", label: "Lower case (a-z)", use: "use_lower", min: "min_lower" },
-    { key: "digits", label: "Numbers (0-9)", use: "use_digits", min: "min_digits" },
-    { key: "symbols", label: "Symbols (!@#$...)", use: "use_symbols", min: "min_symbols" },
-  ] as const;
+  const classes = $derived([
+    { key: "upper", label: t("Upper case (A-Z)"), use: "use_upper", min: "min_upper" },
+    { key: "lower", label: t("Lower case (a-z)"), use: "use_lower", min: "min_lower" },
+    { key: "digits", label: t("Numbers (0-9)"), use: "use_digits", min: "min_digits" },
+    { key: "symbols", label: t("Symbols (!@#$...)"), use: "use_symbols", min: "min_symbols" },
+  ] as const);
 </script>
 
-<Modal title="Password generator" width={560} onclose={() => close(null)}>
+<Modal title={t("Password generator")} width={560} onclose={() => close(null)}>
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div {onkeydown}>
-    <div class="segmented" role="radiogroup" aria-label="Type">
+    <div class="segmented" role="radiogroup" aria-label={t("Type")}>
       <button role="radio" aria-checked={mode === "password"} class:active={mode === "password"} onclick={() => (mode = "password")}>
-        <Icon name="key" size={15} /> Password
+        <Icon name="key" size={15} /> {t("Password")}
       </button>
       <button role="radio" aria-checked={mode === "passphrase"} class:active={mode === "passphrase"} onclick={() => (mode = "passphrase")}>
-        <Icon name="type" size={15} /> Passphrase
+        <Icon name="type" size={15} /> {t("Passphrase")}
       </button>
     </div>
 
@@ -103,81 +104,81 @@
         {#if error}<span class="error-text">{error}</span>{:else if result}<ColoredText text={result.value} />{:else}&nbsp;{/if}
       </div>
       <div class="out-actions">
-        <button class="icon-btn" data-autofocus title="Generate another ({ui.info?.platform === 'macos' ? '⌘' : 'Ctrl'}+R)" onclick={regenerate}>
+        <button class="icon-btn" data-autofocus title={t("Generate another ({key})", { key: `${ui.info?.platform === "macos" ? "⌘" : "Ctrl"}+R` })} onclick={regenerate}>
           <Icon name="refresh" />
         </button>
-        <button class="icon-btn" title="Copy" onclick={copy} disabled={!result}><Icon name="copy" /></button>
+        <button class="icon-btn" title={t("Copy")} onclick={copy} disabled={!result}><Icon name="copy" /></button>
       </div>
     </div>
     <div class="meter">
       {#if result}
         <StrengthBar score={result.report.score} label={result.report.label} />
-        <p class="hint">{Math.round(result.entropy_bits)} bits of randomness · would take {result.report.crack_time} to crack</p>
+        <p class="hint">{t("{bits} bits of randomness · would take {time} to crack", { bits: Math.round(result.entropy_bits), time: result.report.crack_time })}</p>
       {/if}
     </div>
 
     {#if mode === "password" && pw}
       <div class="opts">
         <div class="length">
-          <label class="field-label" for="gen-length">Length</label>
+          <label class="field-label" for="gen-length">{t("Length")}</label>
           <div class="slider">
-            <input type="range" min="4" max="64" bind:value={pw.length} aria-label="Length" />
+            <input type="range" min="4" max="64" bind:value={pw.length} aria-label={t("Length")} />
             <input id="gen-length" class="input num" type="number" min="4" max="128" bind:value={pw.length} />
           </div>
         </div>
         <div class="grid">
-          <span class="field-label">Include</span>
-          <span class="field-label">At least</span>
+          <span class="field-label">{t("Include")}</span>
+          <span class="field-label">{t("At least")}</span>
           {#each classes as c (c.key)}
             <label class="check"><input type="checkbox" bind:checked={pw[c.use]} /> {c.label}</label>
-            <input class="input num" type="number" min="0" max="128" bind:value={pw[c.min]} disabled={!pw[c.use]} aria-label="Minimum {c.label}" />
+            <input class="input num" type="number" min="0" max="128" bind:value={pw[c.min]} disabled={!pw[c.use]} aria-label={t("Minimum {what}", { what: c.label })} />
           {/each}
         </div>
-        <label class="check"><input type="checkbox" bind:checked={pw.exclude_ambiguous} /> Avoid look-alike characters (0 O o 1 l I | ` ' ")</label>
+        <label class="check"><input type="checkbox" bind:checked={pw.exclude_ambiguous} /> {t("Avoid look-alike characters ({chars})", { chars: "0 O o 1 l I | ` ' \"" })}</label>
         <div class="two">
           <div>
-            <label class="field-label" for="gen-symbols">Allowed symbols</label>
+            <label class="field-label" for="gen-symbols">{t("Allowed symbols")}</label>
             <div class="with-btn">
               <input id="gen-symbols" class="input mono" bind:value={pw.symbols} spellcheck="false" disabled={!pw.use_symbols} />
-              <button class="btn" onclick={() => pw && defaults && (pw.symbols = defaults.password.symbols)} disabled={!pw.use_symbols}>Default</button>
+              <button class="btn" onclick={() => pw && defaults && (pw.symbols = defaults.password.symbols)} disabled={!pw.use_symbols}>{t("Default")}</button>
             </div>
           </div>
           <div>
-            <label class="field-label" for="gen-exclude">Never use</label>
-            <input id="gen-exclude" class="input mono" bind:value={pw.exclude_chars} spellcheck="false" placeholder="e.g. ;:," />
+            <label class="field-label" for="gen-exclude">{t("Never use")}</label>
+            <input id="gen-exclude" class="input mono" bind:value={pw.exclude_chars} spellcheck="false" placeholder={t("e.g. {example}", { example: ";:," })} />
           </div>
         </div>
       </div>
     {:else if mode === "passphrase" && pp}
       <div class="opts">
         <div class="length">
-          <label class="field-label" for="gen-words">Words</label>
+          <label class="field-label" for="gen-words">{t("Words")}</label>
           <div class="slider">
-            <input type="range" min="3" max="12" bind:value={pp.words} aria-label="Words" />
+            <input type="range" min="3" max="12" bind:value={pp.words} aria-label={t("Words")} />
             <input id="gen-words" class="input num" type="number" min="3" max="20" bind:value={pp.words} />
           </div>
         </div>
         <div class="row">
-          <label class="field-label" for="gen-sep">Separator</label>
+          <label class="field-label" for="gen-sep">{t("Separator")}</label>
           <input id="gen-sep" class="input mono sep" bind:value={pp.separator} maxlength="3" spellcheck="false" />
         </div>
-        <label class="check"><input type="checkbox" bind:checked={pp.capitalize} /> Capitalize words</label>
-        <label class="check"><input type="checkbox" bind:checked={pp.include_number} /> Include a number</label>
+        <label class="check"><input type="checkbox" bind:checked={pp.capitalize} /> {t("Capitalize words")}</label>
+        <label class="check"><input type="checkbox" bind:checked={pp.include_number} /> {t("Include a number")}</label>
         <p class="hint">
-          Random words from a 7,776-word list. Easy to type and remember - great for your master password.
+          {t("Random words from a 7,776-word list. Easy to type and remember - great for your master password.")}
         </p>
       </div>
     {/if}
   </div>
   {#snippet footer()}
     {#if picker}
-      <button class="btn" onclick={() => close(null)}>Cancel</button>
+      <button class="btn" onclick={() => close(null)}>{t("Cancel")}</button>
       <button class="btn primary" disabled={!result} onclick={() => result && close(result.value)}>
-        Use this {mode === "password" ? "password" : "passphrase"}
+        {mode === "password" ? t("Use this password") : t("Use this passphrase")}
       </button>
     {:else}
-      <button class="btn" onclick={copy} disabled={!result}><Icon name="copy" size={16} /> Copy</button>
-      <button class="btn primary" onclick={() => close(null)}>Close</button>
+      <button class="btn" onclick={copy} disabled={!result}><Icon name="copy" size={16} /> {t("Copy")}</button>
+      <button class="btn primary" onclick={() => close(null)}>{t("Close")}</button>
     {/if}
   {/snippet}
 </Modal>

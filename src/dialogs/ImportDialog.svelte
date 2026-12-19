@@ -4,6 +4,7 @@
   import { ui } from "../lib/ui.svelte";
   import Icon from "../components/Icon.svelte";
   import Modal from "../components/Modal.svelte";
+  import { t, tn } from "../lib/i18n.svelte";
 
   let { preview, close }: { preview: ImportPreview; close: () => void } = $props();
 
@@ -34,15 +35,15 @@
   }
 </script>
 
-<Modal title="Import from CSV" width={640} onclose={cancel} {busy}>
+<Modal title={t("Import from CSV")} width={640} onclose={cancel} {busy}>
   <div class="summary">
     <Icon name="file" size={20} />
     <div>
       <strong>{preview.file_name}</strong>
       <p class="hint">
-        {preview.new_count === 1 ? "1 new entry" : `${preview.new_count} new entries`}{preview.with_2fa ? ` (${preview.with_2fa} with 2FA)` : ""}
-        {#if preview.duplicates}· {preview.duplicates} already in your vault (skipped){/if}
-        {#if preview.skipped}· {preview.skipped} empty or unreadable {preview.skipped === 1 ? "row" : "rows"} skipped{/if}
+        {tn("{n} new entry", "{n} new entries", preview.new_count)}{preview.with_2fa ? ` (${t("{n} with 2FA", { n: preview.with_2fa })})` : ""}
+        {#if preview.duplicates}· {t("{n} already in your vault (skipped)", { n: preview.duplicates })}{/if}
+        {#if preview.skipped}· {tn("{n} empty or unreadable row skipped", "{n} empty or unreadable rows skipped", preview.skipped)}{/if}
       </p>
     </div>
   </div>
@@ -55,7 +56,7 @@
 
   {#if preview.new_count > 0}
     <div class="table">
-      <div class="thead"><span>Name</span><span>Username</span><span>Folder</span><span>2FA</span></div>
+      <div class="thead"><span>{t("Name")}</span><span>{t("Username")}</span><span>{t("Folder")}</span><span>2FA</span></div>
       {#each preview.sample as s, i (i)}
         <div class="tr">
           <span>{s.title}</span><span class="muted">{s.username}</span><span class="muted">{s.folder}</span>
@@ -63,21 +64,21 @@
         </div>
       {/each}
       {#if preview.new_count > preview.sample.length}
-        <div class="tr more muted">… and {preview.new_count - preview.sample.length} more</div>
+        <div class="tr more muted">{t("… and {n} more", { n: preview.new_count - preview.sample.length })}</div>
       {/if}
     </div>
-    <label class="check del"><input type="checkbox" bind:checked={deleteFile} /> Delete the CSV file after importing</label>
-    <p class="hint">The CSV file is not encrypted: anyone who finds it can read your passwords.</p>
+    <label class="check del"><input type="checkbox" bind:checked={deleteFile} /> {t("Delete the CSV file after importing")}</label>
+    <p class="hint">{t("The CSV file is not encrypted: anyone who finds it can read your passwords.")}</p>
   {:else}
-    <p class="muted nothing">Nothing new to import - every entry in this file is already in your vault.</p>
+    <p class="muted nothing">{t("Nothing new to import - every entry in this file is already in your vault.")}</p>
   {/if}
   {#if error}<p class="error-text">{error}</p>{/if}
 
   {#snippet footer()}
-    <button class="btn" onclick={cancel} disabled={busy}>{preview.new_count ? "Cancel" : "Close"}</button>
+    <button class="btn" onclick={cancel} disabled={busy}>{preview.new_count ? t("Cancel") : t("Close")}</button>
     {#if preview.new_count}
       <button class="btn primary" onclick={run} disabled={busy} data-autofocus>
-        {busy ? "Importing…" : preview.new_count === 1 ? "Import 1 entry" : `Import ${preview.new_count} entries`}
+        {busy ? t("Importing…") : tn("Import {n} entry", "Import {n} entries", preview.new_count)}
       </button>
     {/if}
   {/snippet}

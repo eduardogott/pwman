@@ -1,5 +1,7 @@
 //! QR code reading (for 2FA setup codes) from images, the clipboard and the screen.
 
+use pwman_core::tr;
+
 /// Decode every QR code in a greyscale image.
 fn decode_luma(width: usize, height: usize, luma: &[u8]) -> Vec<String> {
     if width == 0 || height == 0 || luma.len() < width * height {
@@ -62,7 +64,7 @@ pub struct QrMatrix {
 
 pub fn encode(text: &str) -> Result<QrMatrix, String> {
     let code = qrcode::QrCode::with_error_correction_level(text.as_bytes(), qrcode::EcLevel::M)
-        .map_err(|e| format!("Couldn't make a QR code: {e}"))?;
+        .map_err(|e| tr!("Couldn't make a QR code: {error}", error = e))?;
     let modules = code.to_colors().iter().map(|c| if *c == qrcode::Color::Dark { '1' } else { '0' }).collect();
     Ok(QrMatrix { size: code.width(), modules })
 }
@@ -101,13 +103,14 @@ pub fn wifi_join_text(ssid: &str, password: &str, security: &str, hidden: bool) 
 }
 
 pub fn decode_image_bytes(bytes: &[u8]) -> Result<Vec<String>, String> {
-    let img = image::load_from_memory(bytes).map_err(|e| format!("Couldn't read the image: {e}"))?;
+    let img = image::load_from_memory(bytes).map_err(|e| tr!("Couldn't read the image: {error}", error = e))?;
     let rgba = img.to_rgba8();
     Ok(decode_pixels(rgba.width() as usize, rgba.height() as usize, rgba.as_raw(), false))
 }
 
 pub fn decode_image_file(path: &std::path::Path) -> Result<Vec<String>, String> {
-    let bytes = std::fs::read(path).map_err(|e| format!("Couldn't open {}: {e}", path.display()))?;
+    let bytes =
+        std::fs::read(path).map_err(|e| tr!("Couldn't open {file}: {error}", file = path.display(), error = e))?;
     decode_image_bytes(&bytes)
 }
 

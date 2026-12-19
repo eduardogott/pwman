@@ -1,6 +1,7 @@
 <script lang="ts">
   import { api, errorMessage } from "../lib/api";
   import Modal from "../components/Modal.svelte";
+  import { t } from "../lib/i18n.svelte";
   import PasswordInput from "../components/PasswordInput.svelte";
 
   let { close }: { close: (key: string | null) => void } = $props();
@@ -25,16 +26,16 @@
   }
 </script>
 
-<Modal title="Create a new recovery key" width={460} onclose={() => close(null)} {busy}>
-  <p class="warning-box">Your current recovery key will stop working immediately.</p>
+<Modal title={t("Create a new recovery key")} width={460} onclose={() => close(null)} {busy}>
+  <p class="warning-box">{t("Your current recovery key will stop working immediately.")}</p>
   <div class="pw">
-    <label class="field-label" for="nrk-pw">Master password</label>
+    <label class="field-label" for="nrk-pw">{t("Master password")}</label>
     <PasswordInput id="nrk-pw" bind:value={password} autofocus invalid={error !== null} onenter={create} />
     {#if error}<p class="error-text err">{error}</p>{/if}
   </div>
   {#snippet footer()}
-    <button class="btn" onclick={() => close(null)} disabled={busy}>Cancel</button>
-    <button class="btn primary" onclick={create} disabled={!password || busy}>{busy ? "Creating…" : "Create new key"}</button>
+    <button class="btn" onclick={() => close(null)} disabled={busy}>{t("Cancel")}</button>
+    <button class="btn primary" onclick={create} disabled={!password || busy}>{busy ? t("Creating…") : t("Create new key")}</button>
   {/snippet}
 </Modal>
 

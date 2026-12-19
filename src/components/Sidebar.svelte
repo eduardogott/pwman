@@ -1,6 +1,8 @@
 <script lang="ts">
   import * as A from "../lib/actions";
+  import { t, tn } from "../lib/i18n.svelte";
   import { contextMenu } from "../lib/menu.svelte";
+  import { typePlural } from "../lib/templates";
   import type { FolderInfo } from "../lib/types";
   import { ui, type Filter } from "../lib/ui.svelte";
   import Icon from "./Icon.svelte";
@@ -35,17 +37,17 @@
 
   function folderMenu(e: MouseEvent, f: FolderInfo) {
     contextMenu.show(e, [
-      { label: "New subfolder…", icon: "folder-plus", action: () => A.newFolder(f.path) },
-      { label: "Rename…", icon: "edit", action: () => A.renameFolder(f.path) },
+      { label: t("New subfolder…"), icon: "folder-plus", action: () => A.newFolder(f.path) },
+      { label: t("Rename…"), icon: "edit", action: () => A.renameFolder(f.path) },
       { separator: true },
-      { label: "Delete folder…", icon: "trash", danger: true, action: () => A.deleteFolder(f.path) },
+      { label: t("Delete folder…"), icon: "trash", danger: true, action: () => A.deleteFolder(f.path) },
     ]);
   }
 
   function tagMenu(e: MouseEvent, tag: string) {
     contextMenu.show(e, [
-      { label: "Rename tag…", icon: "edit", action: () => A.renameTag(tag) },
-      { label: "Remove tag from all entries…", icon: "trash", danger: true, action: () => A.deleteTag(tag) },
+      { label: t("Rename tag…"), icon: "edit", action: () => A.renameTag(tag) },
+      { label: t("Remove tag from all entries…"), icon: "trash", danger: true, action: () => A.deleteTag(tag) },
     ]);
   }
 
@@ -74,23 +76,23 @@
   }
 
   const categories = $derived([
-    { f: { kind: "all" } as Filter, label: "All items", icon: "list", count: view.counts.all },
-    { f: { kind: "favorites" } as Filter, label: "Favorites", icon: "star", count: view.counts.favorites },
-    { f: { kind: "totp" } as Filter, label: "2FA codes", icon: "shield", count: view.counts.totp },
+    { f: { kind: "all" } as Filter, label: t("All items"), icon: "list", count: view.counts.all },
+    { f: { kind: "favorites" } as Filter, label: t("Favorites"), icon: "star", count: view.counts.favorites },
+    { f: { kind: "totp" } as Filter, label: t("2FA codes"), icon: "shield", count: view.counts.totp },
   ]);
 
   /** Entry types in use. Shown only once something other than logins exists. */
   const types = $derived.by(() => {
     const used = ui.templates
-      .map((t) => ({ t, count: view.counts.types[t.id] ?? 0 }))
+      .map((tpl) => ({ tpl, count: view.counts.types[tpl.id] ?? 0 }))
       .filter((x) => x.count > 0);
-    return used.some((x) => x.t.id !== "") ? used : [];
+    return used.some((x) => x.tpl.id !== "") ? used : [];
   });
 
   const security = $derived([
-    { f: { kind: "weak" } as Filter, label: "Weak passwords", icon: "alert", count: view.counts.weak },
-    { f: { kind: "reused" } as Filter, label: "Reused passwords", icon: "repeat", count: view.counts.reused },
-    { f: { kind: "old" } as Filter, label: "Old passwords", icon: "clock", count: view.counts.old },
+    { f: { kind: "weak" } as Filter, label: t("Weak passwords"), icon: "alert", count: view.counts.weak },
+    { f: { kind: "reused" } as Filter, label: t("Reused passwords"), icon: "repeat", count: view.counts.reused },
+    { f: { kind: "old" } as Filter, label: t("Old passwords"), icon: "clock", count: view.counts.old },
   ]);
 </script>
 
@@ -99,30 +101,30 @@
     <Logo size={28} />
     <div class="brand-text">
       <strong title={view.path}>{view.name}</strong>
-      <span>{view.counts.all === 1 ? "1 entry" : `${view.counts.all} entries`}</span>
+      <span>{tn("{n} entry", "{n} entries", view.counts.all)}</span>
     </div>
   </div>
 
   <nav class="scroll">
-    {#each categories as c (c.label)}
+    {#each categories as c (c.icon)}
       <button class="item" class:active={same(ui.filter, c.f)} onclick={() => select(c.f)}>
         <Icon name={c.icon} size={17} /><span class="label">{c.label}</span><span class="count">{c.count}</span>
       </button>
     {/each}
 
     {#if types.length}
-      <h4>Types</h4>
-      {#each types as { t, count } (t.id)}
-        {@const f = { kind: "type", id: t.id } as Filter}
+      <h4>{t("Types")}</h4>
+      {#each types as { tpl, count } (tpl.id)}
+        {@const f = { kind: "type", id: tpl.id } as Filter}
         <button class="item" class:active={same(ui.filter, f)} onclick={() => select(f)}>
-          <Icon name={t.icon} size={17} /><span class="label">{t.id === "" ? "Logins" : t.label + "s"}</span>
+          <Icon name={tpl.icon} size={17} /><span class="label">{typePlural(tpl)}</span>
           <span class="count">{count}</span>
         </button>
       {/each}
     {/if}
 
-    <h4>Security</h4>
-    {#each security as c (c.label)}
+    <h4>{t("Security")}</h4>
+    {#each security as c (c.icon)}
       <button class="item" class:active={same(ui.filter, c.f)} class:zero={c.count === 0} onclick={() => select(c.f)}>
         <Icon name={c.icon} size={17} /><span class="label">{c.label}</span>
         <span class="count" class:issue={c.count > 0}>{c.count}</span>
@@ -130,11 +132,11 @@
     {/each}
 
     <h4>
-      Folders
-      <button class="icon-btn mini" title="New folder" onclick={() => A.newFolder("")}><Icon name="plus" size={15} /></button>
+      {t("Folders")}
+      <button class="icon-btn mini" title={t("New folder")} onclick={() => A.newFolder("")}><Icon name="plus" size={15} /></button>
     </h4>
     {#if view.folders.length === 0}
-      <p class="empty">Organize entries into folders. Right-click a folder to rename it.</p>
+      <p class="empty">{t("Organize entries into folders. Right-click a folder to rename it.")}</p>
     {:else}
       {#each visibleFolders as f (f.path)}
         <div
@@ -157,7 +159,7 @@
             <button
               class="twisty"
               tabindex="-1"
-              aria-label={ui.collapsed[f.path] ? "Expand" : "Collapse"}
+              aria-label={ui.collapsed[f.path] ? t("Expand") : t("Collapse")}
               onclick={(e) => {
                 e.stopPropagation();
                 ui.collapsed[f.path] = !ui.collapsed[f.path];
@@ -180,20 +182,20 @@
         ondragleave={() => dropTarget === "" && (dropTarget = null)}
         ondrop={(e) => drop(e, "")}
       >
-        <Icon name="inbox" size={17} /><span class="label">No folder</span><span class="count">{view.counts.no_folder}</span>
+        <Icon name="inbox" size={17} /><span class="label">{t("No folder")}</span><span class="count">{view.counts.no_folder}</span>
       </button>
     {/if}
 
     {#if view.tags.length}
-      <h4>Tags</h4>
-      {#each view.tags as t (t.name)}
+      <h4>{t("Tags")}</h4>
+      {#each view.tags as tag (tag.name)}
         <button
           class="item"
-          class:active={ui.filter.kind === "tag" && ui.filter.name === t.name}
-          onclick={() => select({ kind: "tag", name: t.name })}
-          oncontextmenu={(e) => tagMenu(e, t.name)}
+          class:active={ui.filter.kind === "tag" && ui.filter.name === tag.name}
+          onclick={() => select({ kind: "tag", name: tag.name })}
+          oncontextmenu={(e) => tagMenu(e, tag.name)}
         >
-          <Icon name="tag" size={17} /><span class="label">{t.name}</span><span class="count">{t.count}</span>
+          <Icon name="tag" size={17} /><span class="label">{tag.name}</span><span class="count">{tag.count}</span>
         </button>
       {/each}
     {/if}
@@ -203,21 +205,21 @@
       class="item archive"
       class:active={ui.filter.kind === "archived"}
       class:drop={dropTarget === "\u0000archive"}
-      title="Archived entries are kept forever and can be restored at any time"
+      title={t("Archived entries are kept forever and can be restored at any time")}
       onclick={() => select({ kind: "archived" })}
       ondragover={(e) => dragOver(e, "\u0000archive")}
       ondragleave={() => dropTarget === "\u0000archive" && (dropTarget = null)}
       ondrop={dropOnArchive}
     >
-      <Icon name="archive" size={17} /><span class="label">Archive</span><span class="count">{view.counts.archived}</span>
+      <Icon name="archive" size={17} /><span class="label">{t("Archived")}</span><span class="count">{view.counts.archived}</span>
     </button>
   </nav>
 
-  <button class="score" onclick={A.securityReport} title="Open the security report">
+  <button class="score" onclick={A.securityReport} title={t("Open the security report")}>
     <ScoreRing score={view.overall} size={40} stroke={4} />
     <span class="score-text">
-      <strong>Security score</strong>
-      <span>{view.counts.weak + view.counts.reused + view.counts.old === 0 ? "No issues found" : "See what to improve"}</span>
+      <strong>{t("Security score")}</strong>
+      <span>{view.counts.weak + view.counts.reused + view.counts.old === 0 ? t("No issues found") : t("See what to improve")}</span>
     </span>
     <Icon name="chevron-right" size={16} />
   </button>

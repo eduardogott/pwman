@@ -1,7 +1,8 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import * as A from "../lib/actions";
-  import { MOD, plural } from "../lib/format";
+  import { MOD } from "../lib/format";
+  import { t, tn } from "../lib/i18n.svelte";
   import { ui } from "../lib/ui.svelte";
   import EntryDetail from "./EntryDetail.svelte";
   import EntryList from "./EntryList.svelte";
@@ -19,11 +20,11 @@
   <div class="backup-banner" role="status">
     <Icon name="alert" size={18} />
     <span>
-      <strong>{days === null ? "You haven't saved a backup copy of this vault yet." : `Your last backup copy is ${plural(days, "day")} old.`}</strong>
-      Save one to a USB stick or another drive, in case this computer breaks or is lost.
+      <strong>{days === null ? t("You haven't saved a backup copy of this vault yet.") : tn("Your last backup copy is {n} day old.", "Your last backup copy is {n} days old.", days)}</strong>
+      {t("Save one to a USB stick or another drive, in case this computer breaks or is lost.")}
     </span>
-    <button class="btn primary" onclick={A.backupCopy}><Icon name="export" size={16} /> Save backup copy…</button>
-    <button class="btn" onclick={A.snoozeBackupReminder}>Remind me later</button>
+    <button class="btn primary" onclick={A.backupCopy}><Icon name="export" size={16} /> {t("Save backup copy…")}</button>
+    <button class="btn" onclick={A.snoozeBackupReminder}>{t("Remind me later")}</button>
   </div>
 {/if}
 <div class="vault">
@@ -35,13 +36,13 @@
     {:else}
       <div class="placeholder">
         <Icon name="key" size={40} stroke={1.3} />
-        <p>Select an entry to see its details</p>
+        <p>{t("Select an entry to see its details")}</p>
         <p class="tips">
-          <span><kbd>{MOD}+F</kbd> search</span>
-          <span><kbd>{MOD}+N</kbd> new entry</span>
-          <span><kbd>{MOD}+G</kbd> generator</span>
+          <span><kbd>{MOD}+F</kbd> {t("search")}</span>
+          <span><kbd>{MOD}+N</kbd> {t("new entry")}</span>
+          <span><kbd>{MOD}+G</kbd> {t("generator")}</span>
         </p>
-        <button class="btn link" onclick={A.shortcuts}>All keyboard shortcuts</button>
+        <button class="btn link" onclick={A.shortcuts}>{t("All keyboard shortcuts")}</button>
       </div>
     {/if}
   </main>

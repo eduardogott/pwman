@@ -2,7 +2,9 @@
   import { tick } from "svelte";
   import * as A from "../lib/actions";
   import { avatarColor, avatarLetter, MOD, relativeDate, strengthVar } from "../lib/format";
+  import { t } from "../lib/i18n.svelte";
   import { contextMenu } from "../lib/menu.svelte";
+  import { typeName, typePlural } from "../lib/templates";
   import type { EntrySummary } from "../lib/types";
   import { ui } from "../lib/ui.svelte";
   import Icon from "./Icon.svelte";
@@ -13,41 +15,41 @@
   const heading = $derived.by(() => {
     const f = ui.filter;
     switch (f.kind) {
-      case "all": return "All items";
-      case "favorites": return "Favorites";
-      case "totp": return "2FA codes";
-      case "weak": return "Weak passwords";
-      case "reused": return "Reused passwords";
-      case "old": return "Old passwords";
-      case "nofolder": return "No folder";
+      case "all": return t("All items");
+      case "favorites": return t("Favorites");
+      case "totp": return t("2FA codes");
+      case "weak": return t("Weak passwords");
+      case "reused": return t("Reused passwords");
+      case "old": return t("Old passwords");
+      case "nofolder": return t("No folder");
       case "folder": return f.path.split("/").pop() ?? f.path;
       case "tag": return `#${f.name}`;
-      case "type": return f.id === "" ? "Logins" : `${ui.template(f.id).label}s`;
-      case "archived": return "Archive";
+      case "type": return typePlural(ui.template(f.id));
+      case "archived": return t("Archived");
     }
   });
 
   function subtitle(e: EntrySummary): string {
-    if (e.archived) return `Archived ${relativeDate(e.archived_at)}`;
-    const t = ui.template(e.template);
-    return e.username || e.host || (ui.filter.kind === "folder" ? "" : e.folder) || (t.id ? t.label : "");
+    if (e.archived) return t("Archived {when}", { when: relativeDate(e.archived_at) });
+    const tpl = ui.template(e.template);
+    return e.username || e.host || (ui.filter.kind === "folder" ? "" : e.folder) || (tpl.id ? typeName(tpl) : "");
   }
 
   function newMenu(e: MouseEvent) {
     contextMenu.showBelow(e.currentTarget as HTMLElement, [
-      ...ui.templates.map((t) => ({
-        label: t.id === "" ? "Login" : t.label,
-        icon: t.icon,
-        shortcut: t.id === "" ? `${MOD}+N` : undefined,
-        action: () => A.newEntry(t.id),
+      ...ui.templates.map((tpl) => ({
+        label: typeName(tpl),
+        icon: tpl.icon,
+        shortcut: tpl.id === "" ? `${MOD}+N` : undefined,
+        action: () => A.newEntry(tpl.id),
       })),
     ]);
   }
 
   function issue(e: EntrySummary): string | null {
-    if (e.weak) return `Weak password (${e.score}/100)`;
-    if (e.reused) return "Password used in more than one entry";
-    if (e.old) return "Old password - consider changing it";
+    if (e.weak) return t("Weak password ({score}/100)", { score: e.score });
+    if (e.reused) return t("Password used in more than one entry");
+    if (e.old) return t("Old password - consider changing it");
     return null;
   }
 
@@ -83,26 +85,26 @@
     ui.selectedId = entry.id;
     if (entry.archived) {
       contextMenu.show(e, [
-        { label: "Restore", icon: "restore", shortcut: "Del", action: () => A.restoreEntry(entry.id) },
+        { label: t("Restore"), icon: "restore", shortcut: "Del", action: () => A.restoreEntry(entry.id) },
         { separator: true },
-        { label: "Copy password", icon: "key", action: () => A.copyPassword(entry.id), disabled: !entry.has_password },
-        { label: "Copy username", icon: "user", action: () => A.copyUsername(entry.id), disabled: !entry.username },
-        { label: "Edit", icon: "edit", shortcut: "Enter", action: () => A.editEntry(entry.id) },
+        { label: t("Copy password"), icon: "key", action: () => A.copyPassword(entry.id), disabled: !entry.has_password },
+        { label: t("Copy username"), icon: "user", action: () => A.copyUsername(entry.id), disabled: !entry.username },
+        { label: t("Edit"), icon: "edit", shortcut: "Enter", action: () => A.editEntry(entry.id) },
       ]);
       return;
     }
     contextMenu.show(e, [
-      { label: "Copy password", icon: "key", shortcut: `${MOD}+C`, action: () => A.copyPassword(entry.id), disabled: !entry.has_password },
-      { label: "Copy username", icon: "user", shortcut: `${MOD}+B`, action: () => A.copyUsername(entry.id), disabled: !entry.username },
-      { label: "Copy 2FA code", icon: "shield", shortcut: `${MOD}+T`, action: () => A.copyTotp(entry.id), disabled: !entry.has_totp },
-      { label: "Open website", icon: "external", shortcut: `${MOD}+U`, action: () => A.openWebsite(entry.id), disabled: !entry.url },
+      { label: t("Copy password"), icon: "key", shortcut: `${MOD}+C`, action: () => A.copyPassword(entry.id), disabled: !entry.has_password },
+      { label: t("Copy username"), icon: "user", shortcut: `${MOD}+B`, action: () => A.copyUsername(entry.id), disabled: !entry.username },
+      { label: t("Copy 2FA code"), icon: "shield", shortcut: `${MOD}+T`, action: () => A.copyTotp(entry.id), disabled: !entry.has_totp },
+      { label: t("Open website"), icon: "external", shortcut: `${MOD}+U`, action: () => A.openWebsite(entry.id), disabled: !entry.url },
       { separator: true },
-      { label: "Edit", icon: "edit", shortcut: "Enter", action: () => A.editEntry(entry.id) },
-      { label: entry.favorite ? "Remove from favorites" : "Add to favorites", icon: entry.favorite ? "star-filled" : "star", action: () => A.toggleFavorite(entry.id) },
-      { label: "Move to folder…", icon: "move", action: () => A.moveEntries([entry.id]) },
-      { label: "Show password in large type", icon: "type", action: () => A.largeType(entry.id), disabled: !entry.has_password },
+      { label: t("Edit"), icon: "edit", shortcut: "Enter", action: () => A.editEntry(entry.id) },
+      { label: entry.favorite ? t("Remove from favorites") : t("Add to favorites"), icon: entry.favorite ? "star-filled" : "star", action: () => A.toggleFavorite(entry.id) },
+      { label: t("Move to folder…"), icon: "move", action: () => A.moveEntries([entry.id]) },
+      { label: t("Show password in large type"), icon: "type", action: () => A.largeType(entry.id), disabled: !entry.has_password },
       { separator: true },
-      { label: "Archive", icon: "archive", shortcut: "Del", action: () => A.archiveEntry(entry.id) },
+      { label: t("Archive"), icon: "archive", shortcut: "Del", action: () => A.archiveEntry(entry.id) },
     ]);
   }
 </script>
@@ -114,7 +116,7 @@
       <input
         id="search"
         bind:value={ui.search}
-        placeholder="Search"
+        placeholder={t("Search")}
         spellcheck="false"
         autocomplete="off"
         onkeydown={(e) => {
@@ -129,14 +131,14 @@
         }}
       />
       {#if ui.search}
-        <button class="clear" title="Clear search (Esc)" onclick={() => (ui.search = "")}><Icon name="x" size={14} /></button>
+        <button class="clear" title={t("Clear search (Esc)")} onclick={() => (ui.search = "")}><Icon name="x" size={14} /></button>
       {:else}
         <kbd class="hint-key">{MOD}+F</kbd>
       {/if}
     </div>
     <div class="new-group">
-      <button class="btn primary new" title="New entry ({MOD}+N)" onclick={() => A.newEntry()}><Icon name="plus" size={17} /> New</button>
-      <button class="btn primary new-more" title="New card, Wi-Fi network, note…" aria-label="Choose the type of the new entry" onclick={newMenu}>
+      <button class="btn primary new" title={`${t("New entry")} (${MOD}+N)`} onclick={() => A.newEntry()}><Icon name="plus" size={17} /> {t("New")}</button>
+      <button class="btn primary new-more" title={t("New card, Wi-Fi network, note…")} aria-label={t("Choose the type of the new entry")} onclick={newMenu}>
         <Icon name="chevron-down" size={15} />
       </button>
     </div>
@@ -148,10 +150,10 @@
   </div>
 
   <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-  <div class="entries" role="listbox" aria-label="Entries" tabindex="0" bind:this={listEl} {onkeydown}>
+  <div class="entries" role="listbox" aria-label={t("Entries")} tabindex="0" bind:this={listEl} {onkeydown}>
     {#each entries as e (e.id)}
       {@const problem = issue(e)}
-      {@const t = ui.template(e.template)}
+      {@const tpl = ui.template(e.template)}
       <div
         class="entry-row"
         class:selected={ui.selectedId === e.id}
@@ -169,15 +171,15 @@
         }}
       >
         <span class="avatar" class:faded={e.archived} style="background: {avatarColor(e.title)}">
-          {#if t.id}<Icon name={t.icon} size={18} stroke={1.9} />{:else}{avatarLetter(e.title)}{/if}
+          {#if tpl.id}<Icon name={tpl.icon} size={18} stroke={1.9} />{:else}{avatarLetter(e.title)}{/if}
         </span>
         <span class="text">
           <span class="title">{e.title}</span>
           <span class="sub">{subtitle(e) || "\u00a0"}</span>
         </span>
         <span class="marks">
-          {#if e.favorite}<span class="fav" title="Favorite"><Icon name="star-filled" size={14} /></span>{/if}
-          {#if e.has_totp}<span title="Has 2FA code"><Icon name="shield" size={14} /></span>{/if}
+          {#if e.favorite}<span class="fav" title={t("Favorite")}><Icon name="star-filled" size={14} /></span>{/if}
+          {#if e.has_totp}<span title={t("Has 2FA code")}><Icon name="shield" size={14} /></span>{/if}
           {#if problem}<span class="dot" style="background: {e.weak ? strengthVar(e.label) : 'var(--strength-fair)'}" title={problem}></span>{/if}
         </span>
       </div>
@@ -185,27 +187,26 @@
       <div class="empty">
         {#if ui.filter.kind === "archived" && !ui.search}
           <Icon name="archive" size={34} stroke={1.4} />
-          <strong>The archive is empty</strong>
+          <strong>{t("The archive is empty")}</strong>
           <p>
-            Nothing in PwMan is ever deleted. Archive entries you no longer use (select one and press Del) and they
-            wait here, out of the way, until you restore them.
+            {t("Nothing in PwMan is ever deleted. Archive entries you no longer use (select one and press Del) and they wait here, out of the way, until you restore them.")}
           </p>
         {:else if ui.view?.counts.all === 0}
           <Icon name="key" size={34} stroke={1.4} />
-          <strong>Your vault is empty</strong>
-          <p>Add your first password, or bring them over from your browser or another password manager.</p>
-          <button class="btn primary" onclick={() => A.newEntry()}><Icon name="plus" size={16} /> Add a password</button>
-          <button class="btn" onclick={A.importCsv}><Icon name="import" size={16} /> Import from CSV…</button>
+          <strong>{t("Your vault is empty")}</strong>
+          <p>{t("Add your first password, or bring them over from your browser or another password manager.")}</p>
+          <button class="btn primary" onclick={() => A.newEntry()}><Icon name="plus" size={16} /> {t("Add a password")}</button>
+          <button class="btn" onclick={A.importCsv}><Icon name="import" size={16} /> {t("Import from CSV…")}</button>
         {:else if ui.search}
           <Icon name="search" size={30} stroke={1.4} />
-          <strong>No matches</strong>
-          <p>Nothing matches “{ui.search}”{ui.filter.kind !== "all" ? ` in ${heading}` : ""}.</p>
-          {#if ui.filter.kind !== "all"}<button class="btn" onclick={() => (ui.filter = { kind: "all" })}>Search all items</button>{/if}
+          <strong>{t("No matches")}</strong>
+          <p>{ui.filter.kind !== "all" ? t("Nothing matches “{search}” in {list}.", { search: ui.search, list: heading }) : t("Nothing matches “{search}”.", { search: ui.search })}</p>
+          {#if ui.filter.kind !== "all"}<button class="btn" onclick={() => (ui.filter = { kind: "all" })}>{t("Search all items")}</button>{/if}
         {:else}
           <Icon name="check" size={30} stroke={1.4} />
-          <strong>Nothing here</strong>
+          <strong>{t("Nothing here")}</strong>
           <p>
-            {#if ui.filter.kind === "weak" || ui.filter.kind === "reused" || ui.filter.kind === "old"}No problems in this list. Nice work!{:else if ui.filter.kind === "favorites"}Mark entries with a star to see them here.{:else}No entries yet.{/if}
+            {#if ui.filter.kind === "weak" || ui.filter.kind === "reused" || ui.filter.kind === "old"}{t("No problems in this list. Nice work!")}{:else if ui.filter.kind === "favorites"}{t("Mark entries with a star to see them here.")}{:else}{t("No entries yet.")}{/if}
           </p>
         {/if}
       </div>

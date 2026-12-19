@@ -2,6 +2,7 @@
 
 import type { Component } from "svelte";
 import { api, errorMessage } from "./api";
+import { setLanguage } from "./i18n.svelte";
 import type { AppInfo, EntrySummary, Template, VaultView } from "./types";
 
 export type Filter =
@@ -61,7 +62,7 @@ export interface DialogEntry {
 let nextId = 1;
 
 class Ui {
-  info = $state<AppInfo | null>(null);
+  #info = $state<AppInfo | null>(null);
   view = $state.raw<VaultView | null>(null);
   lockReason = $state<string | null>(null);
   selectedId = $state<string | null>(null);
@@ -75,6 +76,16 @@ class Ui {
   collapsed = $state<Record<string, boolean>>({});
   /** Set while the emergency sheet is being printed. */
   printSheet = $state<PrintSheet | null>(null);
+
+  get info(): AppInfo | null {
+    return this.#info;
+  }
+
+  /** Also switches the interface language to the one the backend uses. */
+  set info(info: AppInfo | null) {
+    this.#info = info;
+    if (info) setLanguage(info.language);
+  }
 
   get templates(): Template[] {
     return this.info?.templates ?? [LOGIN_TEMPLATE];

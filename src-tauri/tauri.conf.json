@@ -2,7 +2,7 @@
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "PwMan",
   "mainBinaryName": "PwMan",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "identifier": "app.pwman.desktop",
   "build": {
     "frontendDist": "../dist",
@@ -15,6 +15,7 @@
     "windows": [
       {
         "label": "main",
+        "create": false,
         "title": "PwMan",
         "width": 1200,
         "height": 780,
@@ -58,7 +59,7 @@
       "nsis": {
         "installMode": "currentUser",
         "installerIcon": "icons/icon.ico",
-        "languages": ["English"],
+        "languages": ["English", "PortugueseBR"],
         "displayLanguageSelector": false
       }
     }

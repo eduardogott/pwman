@@ -2,6 +2,7 @@
   import { tick } from "svelte";
   import { api, ApiError, errorMessage } from "../lib/api";
   import * as A from "../lib/actions";
+  import { LANGUAGES, t, tParts } from "../lib/i18n.svelte";
   import { contextMenu, type MenuItem } from "../lib/menu.svelte";
   import { ui } from "../lib/ui.svelte";
   import Icon from "./Icon.svelte";
@@ -40,7 +41,7 @@
     } catch (e) {
       if (e instanceof ApiError && e.code === "wrong_secret") {
         failures += 1;
-        error = "Incorrect master password." + (failures >= 3 ? " Forgot it? Use your recovery key below." : "");
+        error = failures >= 3 ? t("Incorrect master password. Forgot it? Use your recovery key below.") : t("Incorrect master password.");
       } else {
         error = errorMessage(e);
       }
@@ -53,14 +54,14 @@
   function vaultMenu(e: MouseEvent) {
     const items: MenuItem[] = [
       ...info.recent.map((r) => ({
-        label: r.name + (r.exists ? "" : " (missing)"),
+        label: r.exists ? r.name : t("{name} (missing)", { name: r.name }),
         icon: r.path === info.vault_path ? "check" : "file",
         disabled: !r.exists && r.path !== info.vault_path,
         action: () => r.path !== info.vault_path && A.switchVault(r.path),
       })),
       ...(info.recent.length ? [{ separator: true }] : []),
-      { label: "Open another vault…", icon: "folder-open", action: A.openVault },
-      { label: "Create a new vault…", icon: "plus", action: A.createVault },
+      { label: t("Open another vault…"), icon: "folder-open", action: A.openVault },
+      { label: t("Create a new vault…"), icon: "plus", action: A.createVault },
     ];
     const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
     contextMenu.show(new MouseEvent("contextmenu", { clientX: r.left, clientY: r.bottom + 4 }), items);
@@ -89,29 +90,29 @@
           void unlock();
         }}
       >
-        <label class="field-label" for="master">Master password</label>
+        <label class="field-label" for="master">{t("Master password")}</label>
         <PasswordInput id="master" bind:value={password} autofocus large invalid={error !== null} disabled={busy} oninput={() => (error = null)} />
         <p class="error-text err" aria-live="polite">{error ?? ""}</p>
         <button class="btn primary large unlock" type="submit" disabled={!password || busy}>
-          {#if busy}Unlocking…{:else}<Icon name="lock" size={17} /> Unlock{/if}
+          {#if busy}{t("Unlocking…")}{:else}<Icon name="lock" size={17} /> {t("Unlock")}{/if}
         </button>
       </form>
-      <button class="btn link forgot" onclick={A.recover}>Forgot master password? Use your recovery key</button>
+      <button class="btn link forgot" onclick={A.recover}>{t("Forgot master password? Use your recovery key")}</button>
     {:else}
       <p class="welcome">
         {#if info.recent.length}
-          The vault <strong>{info.vault_name}</strong> was not found at <span class="path">{info.vault_path}</span>.
+          {#each tParts("The vault {name} was not found at {path}.") as part, i (i)}{#if part.slot === "name"}<strong>{info.vault_name}</strong>{:else if part.slot === "path"}<span class="path">{info.vault_path}</span>{:else}{part.text}{/if}{/each}
         {:else}
-          Welcome! Create a vault to start storing your passwords and 2FA codes securely on this computer.
+          {t("Welcome! Create a vault to start storing your passwords and 2FA codes securely on this computer.")}
         {/if}
       </p>
       <div class="start">
-        <button class="btn primary large" onclick={A.createVault} data-autofocus><Icon name="plus" size={17} /> Create a new vault</button>
-        <button class="btn large" onclick={A.openVault}><Icon name="folder-open" size={17} /> Open an existing vault file…</button>
+        <button class="btn primary large" onclick={A.createVault} data-autofocus><Icon name="plus" size={17} /> {t("Create a new vault")}</button>
+        <button class="btn large" onclick={A.openVault}><Icon name="folder-open" size={17} /> {t("Open an existing vault file…")}</button>
       </div>
       {#if others.some((r) => r.exists)}
         <div class="recent">
-          <span class="field-label">Recent vaults</span>
+          <span class="field-label">{t("Recent vaults")}</span>
           {#each others.filter((r) => r.exists) as r (r.path)}
             <button class="recent-item" onclick={() => A.switchVault(r.path)} title={r.path}>
               <Icon name="file" size={16} /> {r.name}
@@ -122,8 +123,18 @@
     {/if}
   </div>
   <p class="footer">
-    <Icon name="shield" size={14} /> Offline · encrypted with AES-256 + Argon2id · your data never leaves this computer
+    <Icon name="shield" size={14} /> {t("Offline · encrypted with AES-256 + Argon2id · your data never leaves this computer")}
   </p>
+  <label class="language" title={t("Language")}>
+    <Icon name="globe" size={14} />
+    <select
+      value={info.language_setting}
+      aria-label={t("Language")}
+      onchange={(e) => A.setLanguage((e.currentTarget as HTMLSelectElement).value as typeof info.language_setting)}
+    >
+      {#each LANGUAGES as l (l.value)}<option value={l.value}>{l.label()}</option>{/each}
+    </select>
+  </label>
 </div>
 
 <style>
@@ -251,6 +262,33 @@
 
   .recent-item:hover {
     background: var(--hover);
+  }
+
+  .language {
+    position: absolute;
+    top: 12px;
+    right: 14px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--muted);
+    font-size: 12.5px;
+  }
+
+  .language select {
+    padding: 4px 6px;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    background: none;
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+  }
+
+  .language select:hover,
+  .language select:focus-visible {
+    border-color: var(--border);
+    background: var(--surface);
   }
 
   .footer {

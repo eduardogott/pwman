@@ -13,6 +13,9 @@ use serde::{Deserialize, Serialize};
 use unicode_normalization::UnicodeNormalization;
 use zeroize::Zeroizing;
 
+use crate::i18n::tr;
+use crate::tr;
+
 pub const KEY_LEN: usize = 32; // 256-bit keys
 pub const NONCE_LEN: usize = 12; // 96-bit GCM nonces
 pub const SALT_LEN: usize = 16;
@@ -27,7 +30,7 @@ pub type Key = Zeroizing<[u8; KEY_LEN]>;
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum CryptoError {
-    #[error("Decryption failed (wrong key, or the data was modified).")]
+    #[error("{}", tr("Decryption failed (wrong key, or the data was modified)."))]
     Decryption,
     #[error("{0}")]
     InvalidParams(String),
@@ -60,19 +63,19 @@ impl KdfParams {
     /// Refuse absurd values so a crafted file cannot hang or exhaust the machine.
     pub fn validate(&self) -> Result<(), CryptoError> {
         if self.algorithm != "argon2id" {
-            return Err(CryptoError::InvalidParams(format!(
-                "Unsupported key derivation function: {:?}",
-                self.algorithm
+            return Err(CryptoError::InvalidParams(tr!(
+                "The vault uses an unsupported key derivation function: {name}",
+                name = format!("{:?}", self.algorithm)
             )));
         }
         if !(1..=64).contains(&self.iterations) {
-            return Err(CryptoError::InvalidParams("Invalid Argon2 iteration count".into()));
+            return Err(CryptoError::InvalidParams(tr!("The vault has invalid key derivation settings.")));
         }
         if !(1..=64).contains(&self.parallelism) {
-            return Err(CryptoError::InvalidParams("Invalid Argon2 parallelism".into()));
+            return Err(CryptoError::InvalidParams(tr!("The vault has invalid key derivation settings.")));
         }
         if !(8 * self.parallelism..=4 * 1024 * 1024).contains(&self.memory_kib) {
-            return Err(CryptoError::InvalidParams("Invalid Argon2 memory cost".into()));
+            return Err(CryptoError::InvalidParams(tr!("The vault has invalid key derivation settings.")));
         }
         Ok(())
     }
@@ -86,14 +89,16 @@ pub fn normalize_secret(secret: &str) -> Zeroizing<String> {
 /// Derive a 256-bit key-encryption key from a password or recovery key.
 pub fn derive_key(secret: &str, salt: &[u8], params: &KdfParams) -> Result<Key, CryptoError> {
     params.validate()?;
-    let argon_params = Params::new(params.memory_kib, params.iterations, params.parallelism, Some(KEY_LEN))
-        .map_err(|e| CryptoError::InvalidParams(format!("Invalid Argon2 parameters: {e}")))?;
+    let argon_params =
+        Params::new(params.memory_kib, params.iterations, params.parallelism, Some(KEY_LEN)).map_err(|e| {
+            CryptoError::InvalidParams(tr!("The vault has invalid key derivation settings ({error}).", error = e))
+        })?;
     let argon = Argon2::new(Algorithm::Argon2id, Version::V0x13, argon_params);
     let normalized = normalize_secret(secret);
     let mut out = Zeroizing::new([0u8; KEY_LEN]);
     argon
         .hash_password_into(normalized.as_bytes(), salt, out.as_mut())
-        .map_err(|e| CryptoError::InvalidParams(format!("Key derivation failed: {e}")))?;
+        .map_err(|e| CryptoError::InvalidParams(tr!("Key derivation failed: {error}", error = e)))?;
     Ok(out)
 }
 
@@ -209,7 +214,11 @@ pub fn normalize_recovery_key(text: &str) -> Result<Zeroizing<String>, String> {
     );
     let count = cleaned.chars().count();
     if count != RECOVERY_CHARS {
-        return Err(format!("A recovery key has {RECOVERY_CHARS} characters (you entered {count})."));
+        return Err(tr!(
+            "A recovery key has {expected} characters (you entered {count}).",
+            expected = RECOVERY_CHARS,
+            count = count
+        ));
     }
     let mut bad: Vec<char> =
         cleaned.chars().filter(|c| !c.is_ascii() || !RECOVERY_ALPHABET.contains(&(*c as u8))).collect();
@@ -217,7 +226,7 @@ pub fn normalize_recovery_key(text: &str) -> Result<Zeroizing<String>, String> {
         bad.sort_unstable();
         bad.dedup();
         let list: Vec<String> = bad.iter().map(char::to_string).collect();
-        return Err(format!("Invalid character(s) in recovery key: {}", list.join(" ")));
+        return Err(tr!("Invalid character(s) in the recovery key: {chars}", chars = list.join(" ")));
     }
     Ok(format_recovery_key(&cleaned))
 }

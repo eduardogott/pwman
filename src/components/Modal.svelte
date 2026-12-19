@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount, type Snippet } from "svelte";
+  import { t } from "../lib/i18n.svelte";
   import Icon from "./Icon.svelte";
 
   let {
@@ -75,7 +76,7 @@
   >
     <header class="modal-header">
       <h2 id={titleId}>{title}</h2>
-      <button class="icon-btn" title="Close (Esc)" onclick={onclose} disabled={busy}><Icon name="x" /></button>
+      <button class="icon-btn" title={t("Close (Esc)")} onclick={onclose} disabled={busy}><Icon name="x" /></button>
     </header>
     <div class="modal-body">
       {@render children()}

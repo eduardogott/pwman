@@ -1,6 +1,7 @@
 <script lang="ts">
   import { charClass } from "../lib/format";
   import Modal from "../components/Modal.svelte";
+  import { t, tn } from "../lib/i18n.svelte";
 
   let { value, title, close }: { value: string; title: string; close: () => void } = $props();
 
@@ -9,7 +10,7 @@
   const cell = $derived(size === "xl" ? 60 : size === "lg" ? 50 : 40);
 </script>
 
-<Modal title="Large type - {title}" width={Math.max(420, Math.min(1000, 64 + chars.length * cell))} onclose={close} closeOnBackdrop>
+<Modal title={t("Large type - {title}", { title })} width={Math.max(420, Math.min(1000, 64 + chars.length * cell))} onclose={close} closeOnBackdrop>
   <div class="chars {size}">
     {#each chars as ch, i (i)}
       {@const cls = charClass(ch)}
@@ -20,10 +21,10 @@
     {/each}
   </div>
   <p class="legend hint">
-    <span class="digit">Digits</span> · <span class="symbol">Symbols</span> · Letters · {chars.length} characters
+    <span class="digit">{t("Digits")}</span> · <span class="symbol">{t("Symbols")}</span> · {t("Letters")} · {tn("{n} character", "{n} characters", chars.length)}
   </p>
   {#snippet footer()}
-    <button class="btn primary" data-autofocus onclick={close}>Close</button>
+    <button class="btn primary" data-autofocus onclick={close}>{t("Close")}</button>
   {/snippet}
 </Modal>
 

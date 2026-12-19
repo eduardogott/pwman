@@ -1,12 +1,12 @@
 <script lang="ts">
-  import { strengthVar } from "../lib/format";
+  import { strengthLabel, strengthVar } from "../lib/format";
 
   let { score, label, compact = false }: { score: number; label: string; compact?: boolean } = $props();
 </script>
 
 <div class="strength" class:compact>
   <div class="track"><div class="fill" style="width: {Math.max(3, score)}%; background: {strengthVar(label)}"></div></div>
-  <span class="label" style="color: {strengthVar(label)}">{label}{#if !compact}&nbsp; {score}/100{/if}</span>
+  <span class="label" style="color: {strengthVar(label)}">{strengthLabel(label)}{#if !compact}&nbsp; {score}/100{/if}</span>
 </div>
 
 <style>

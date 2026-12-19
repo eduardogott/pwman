@@ -2,6 +2,7 @@
   import { ui } from "../lib/ui.svelte";
   import Icon from "../components/Icon.svelte";
   import Modal from "../components/Modal.svelte";
+  import { t, tn } from "../lib/i18n.svelte";
 
   let { current = "", count = 1, close }: { current?: string; count?: number; close: (folder: string | null) => void } = $props();
 
@@ -16,10 +17,10 @@
   }
 </script>
 
-<Modal title={count === 1 ? "Move to folder" : `Move ${count} entries`} width={440} onclose={() => close(null)}>
-  <div class="list" role="listbox" aria-label="Folders">
+<Modal title={count === 1 ? t("Move to folder") : tn("Move {n} entry", "Move {n} entries", count)} width={440} onclose={() => close(null)}>
+  <div class="list" role="listbox" aria-label={t("Folders")}>
     <button class="item" class:active={chosen === ""} role="option" aria-selected={chosen === ""} onclick={() => (chosen = "")}>
-      <Icon name="inbox" size={16} /> No folder
+      <Icon name="inbox" size={16} /> {t("No folder")}
     </button>
     {#each folders as f (f.path)}
       <button
@@ -35,11 +36,11 @@
       </button>
     {/each}
   </div>
-  <label class="field-label new" for="mtf-new">Or create a new folder {chosen ? `inside “${chosen}”` : ""}</label>
-  <input id="mtf-new" class="input" bind:value={newName} placeholder="New folder name" spellcheck="false" />
+  <label class="field-label new" for="mtf-new">{chosen ? t("Or create a new folder inside “{folder}”", { folder: chosen }) : t("Or create a new folder")}</label>
+  <input id="mtf-new" class="input" bind:value={newName} placeholder={t("New folder name")} spellcheck="false" />
   {#snippet footer()}
-    <button class="btn" onclick={() => close(null)}>Cancel</button>
-    <button class="btn primary" data-autofocus onclick={submit}>Move</button>
+    <button class="btn" onclick={() => close(null)}>{t("Cancel")}</button>
+    <button class="btn primary" data-autofocus onclick={submit}>{t("Move")}</button>
   {/snippet}
 </Modal>
 

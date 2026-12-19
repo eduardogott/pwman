@@ -1,6 +1,7 @@
 // User actions shared by the menu bar, context menus, toolbar buttons and keyboard shortcuts.
 
 import { api, ApiError } from "./api";
+import { t, tn, type LanguageSetting } from "./i18n.svelte";
 import { ui } from "./ui.svelte";
 import type { SecretRef, VaultView } from "./types";
 import AboutDialog from "../dialogs/AboutDialog.svelte";
@@ -12,6 +13,7 @@ import ExportDialog from "../dialogs/ExportDialog.svelte";
 import GeneratorDialog from "../dialogs/GeneratorDialog.svelte";
 import HistoryDialog from "../dialogs/HistoryDialog.svelte";
 import ImportDialog from "../dialogs/ImportDialog.svelte";
+import MergeDialog from "../dialogs/MergeDialog.svelte";
 import LargeTypeDialog from "../dialogs/LargeTypeDialog.svelte";
 import MoveToFolderDialog from "../dialogs/MoveToFolderDialog.svelte";
 import NewRecoveryKeyDialog from "../dialogs/NewRecoveryKeyDialog.svelte";
@@ -33,7 +35,7 @@ async function guard<T>(fn: () => Promise<T>): Promise<T | undefined> {
   }
 }
 
-export function confirm(title: string, message: string, confirmLabel = "OK", danger = false): Promise<boolean> {
+export function confirm(title: string, message: string, confirmLabel = t("OK"), danger = false): Promise<boolean> {
   return ui.open<boolean>(ConfirmDialog, { title, message, confirmLabel, danger }).then((v) => v === true);
 }
 
@@ -41,7 +43,7 @@ export function prompt(
   title: string,
   label: string,
   value = "",
-  confirmLabel = "OK",
+  confirmLabel = t("OK"),
   placeholder = "",
 ): Promise<string | null> {
   return ui.open<string>(PromptDialog, { title, label, value, confirmLabel, placeholder });
@@ -87,13 +89,18 @@ export async function switchVault(path: string) {
   }
 }
 
+export async function setLanguage(setting: LanguageSetting) {
+  const info = await guard(() => api.setLanguage(setting));
+  if (info) ui.info = info;
+}
+
 export async function recover() {
   const view = await ui.open<VaultView>(RecoverDialog);
   if (view) {
     ui.lockReason = null;
     ui.setView(view);
     await ui.refreshInfo();
-    ui.toast("Your new master password is set.");
+    ui.toast(t("Your new master password is set."));
   }
 }
 
@@ -144,8 +151,8 @@ export async function archiveEntry(id = ui.selectedId) {
   if (!view) return;
   ui.setView(view);
   if (ui.selectedId === entry.id) selectNeighbor(idx);
-  ui.toast(`Archived “${entry.title}”.`, "info", {
-    label: "Undo",
+  ui.toast(t("Archived “{title}”.", { title: entry.title }), "info", {
+    label: t("Undo"),
     run: async () => {
       const back = await guard(() => api.restoreEntries([entry.id]));
       if (back) {
@@ -164,8 +171,8 @@ export async function restoreEntry(id = ui.selectedId) {
   if (!view) return;
   ui.setView(view);
   if (ui.selectedId === entry.id) selectNeighbor(idx);
-  ui.toast(`Restored “${entry.title}”.`, "info", {
-    label: "Show",
+  ui.toast(t("Restored “{title}”.", { title: entry.title }), "info", {
+    label: t("Show"),
     run: () => {
       ui.search = "";
       ui.filter = { kind: "all" };
@@ -195,35 +202,35 @@ export async function copySecret(what: SecretRef, id = ui.selectedId) {
 export async function copyPassword(id = ui.selectedId) {
   const entry = ui.view?.entries.find((e) => e.id === id);
   if (!entry) return;
-  if (!entry.has_password) return ui.toast("This entry has no password.");
+  if (!entry.has_password) return ui.toast(t("This entry has no password."));
   await copySecret({ kind: "password" }, entry.id);
 }
 
 export async function copyUsername(id = ui.selectedId) {
   const entry = ui.view?.entries.find((e) => e.id === id);
   if (!entry) return;
-  if (!entry.username) return ui.toast("This entry has no username.");
+  if (!entry.username) return ui.toast(t("This entry has no username."));
   await copySecret({ kind: "username" }, entry.id);
 }
 
 export async function copyTotp(id = ui.selectedId) {
   const entry = ui.view?.entries.find((e) => e.id === id);
   if (!entry) return;
-  if (!entry.has_totp) return ui.toast("This entry has no 2FA code. Edit it to add one.");
+  if (!entry.has_totp) return ui.toast(t("This entry has no 2FA code. Edit it to add one."));
   await copySecret({ kind: "totp" }, entry.id);
 }
 
 export async function openWebsite(id = ui.selectedId) {
   const entry = ui.view?.entries.find((e) => e.id === id);
   if (!entry) return;
-  if (!entry.url) return ui.toast("This entry has no website address.");
+  if (!entry.url) return ui.toast(t("This entry has no website address."));
   await guard(() => api.openUrl(entry.url));
 }
 
 export async function largeType(id = ui.selectedId) {
   const entry = ui.view?.entries.find((e) => e.id === id);
   if (!entry) return;
-  if (!entry.has_password) return ui.toast("This entry has no password.");
+  if (!entry.has_password) return ui.toast(t("This entry has no password."));
   const value = await guard(() => api.reveal(entry.id, { kind: "password" }));
   if (value !== undefined) await ui.open(LargeTypeDialog, { value, title: entry.title });
 }
@@ -234,7 +241,7 @@ export async function largeTypeField(id: string, index: number, name: string) {
   if (!entry) return;
   const value = await guard(() => api.reveal(entry.id, { kind: "field", index }));
   if (value === undefined) return;
-  if (!value) return ui.toast(`“${name}” is empty.`);
+  if (!value) return ui.toast(t("“{name}” is empty.", { name }));
   await ui.open(LargeTypeDialog, { value, title: `${entry.title} · ${name}` });
 }
 
@@ -263,7 +270,7 @@ export async function moveTo(ids: string[], folder: string) {
   const view = await guard(() => api.moveEntries(ids, folder));
   if (view) {
     ui.setView(view);
-    ui.toast(folder ? `Moved to “${folder}”.` : "Moved out of folders.");
+    ui.toast(folder ? t("Moved to “{folder}”.", { folder }) : t("Moved out of folders."));
   }
 }
 
@@ -272,10 +279,10 @@ export async function moveTo(ids: string[], folder: string) {
 export async function newFolder(parent = ui.currentFolder) {
   if (!ui.unlocked) return;
   const name = await prompt(
-    parent ? `New folder in “${parent}”` : "New folder",
-    "Folder name (use / for subfolders)",
+    parent ? t("New folder in “{folder}”", { folder: parent }) : t("New folder"),
+    t("Folder name (use / for subfolders)"),
     "",
-    "Create",
+    t("Create"),
   );
   if (!name?.trim()) return;
   const path = parent ? `${parent}/${name.trim()}` : name.trim();
@@ -288,7 +295,7 @@ export async function newFolder(parent = ui.currentFolder) {
 }
 
 export async function renameFolder(path: string) {
-  const value = await prompt("Rename folder", "Folder path (use / for subfolders)", path, "Rename");
+  const value = await prompt(t("Rename folder"), t("Folder path (use / for subfolders)"), path, t("Rename"));
   if (!value?.trim() || value.trim() === path) return;
   const view = await guard(() => api.renameFolder(path, value.trim()));
   if (view) {
@@ -302,14 +309,19 @@ export async function deleteFolder(path: string) {
   const count = ui.view?.folders.find((f) => f.path === path)?.count ?? 0;
   const message =
     count > 0
-      ? `Delete the folder “${path}” and its subfolders? The ${count === 1 ? "entry" : `${count} entries`} inside will not be deleted - ${count === 1 ? "it moves" : "they move"} to the parent folder.`
-      : `Delete the empty folder “${path}”?`;
-  if (!(await confirm("Delete folder", message, "Delete folder", true))) return;
+      ? tn(
+          "Delete the folder “{path}” and its subfolders? The entry inside will not be deleted - it moves to the parent folder.",
+          "Delete the folder “{path}” and its subfolders? The {n} entries inside will not be deleted - they move to the parent folder.",
+          count,
+          { path },
+        )
+      : t("Delete the empty folder “{path}”?", { path });
+  if (!(await confirm(t("Delete folder"), message, t("Delete folder"), true))) return;
   applyView(await guard(() => api.deleteFolder(path)));
 }
 
 export async function renameTag(tag: string) {
-  const value = await prompt("Rename tag", "Tag", tag, "Rename");
+  const value = await prompt(t("Rename tag"), t("Tag"), tag, t("Rename"));
   if (!value?.trim() || value.trim() === tag) return;
   const view = await guard(() => api.renameTag(tag, value.trim()));
   if (view) {
@@ -319,7 +331,7 @@ export async function renameTag(tag: string) {
 }
 
 export async function deleteTag(tag: string) {
-  if (!(await confirm("Remove tag", `Remove the tag “${tag}” from all entries? The entries are kept.`, "Remove tag", true))) return;
+  if (!(await confirm(t("Remove tag"), t("Remove the tag “{tag}” from all entries? The entries are kept.", { tag }), t("Remove tag"), true))) return;
   applyView(await guard(() => api.deleteTag(tag)));
 }
 
@@ -353,6 +365,13 @@ export async function importCsv() {
   if (preview) await ui.open(ImportDialog, { preview });
 }
 
+/** Merge another copy of the vault (from another computer, a USB stick or a backup). */
+export async function mergeVault() {
+  if (!ui.unlocked) return;
+  const file = await guard(() => api.mergePick());
+  if (file) await ui.open(MergeDialog, { file });
+}
+
 export async function exportCsv() {
   if (ui.unlocked) await ui.open(ExportDialog);
 }
@@ -370,7 +389,7 @@ export async function snoozeBackupReminder() {
   const view = await guard(() => api.snoozeBackupReminder());
   if (view) {
     ui.setView(view);
-    ui.toast("OK - you'll be reminded again in a week.");
+    ui.toast(t("OK - you'll be reminded again in a week."));
   }
 }
 

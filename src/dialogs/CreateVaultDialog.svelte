@@ -4,6 +4,7 @@
   import Icon from "../components/Icon.svelte";
   import MasterPasswordFields from "../components/MasterPasswordFields.svelte";
   import Modal from "../components/Modal.svelte";
+  import { t } from "../lib/i18n.svelte";
 
   let { close }: { close: (recoveryKey: string | null) => void } = $props();
 
@@ -38,23 +39,22 @@
   }
 </script>
 
-<Modal title="Create a new vault" width={520} onclose={() => close(null)} {busy}>
+<Modal title={t("Create a new vault")} width={520} onclose={() => close(null)} {busy}>
   <p class="intro">
-    Your vault is one encrypted file on this computer. Choose a strong master password - it is the only thing that opens
-    the vault (plus the recovery key you will get next).
+    {t("Your vault is one encrypted file on this computer. Choose a strong master password - it is the only thing that opens the vault (plus the recovery key you will get next).")}
   </p>
   <div class="location">
-    <span class="field-label">Vault file</span>
+    <span class="field-label">{t("Vault file")}</span>
     <div class="path-row">
       <div class="path input" title={path}><Icon name="file" size={16} /><span>{path}</span></div>
-      <button class="btn" onclick={change} disabled={busy}>Change…</button>
+      <button class="btn" onclick={change} disabled={busy}>{t("Change…")}</button>
     </div>
   </div>
   <MasterPasswordFields bind:password bind:valid onenter={create} />
   {#if error}<p class="error-text err">{error}</p>{/if}
   {#snippet footer()}
-    <button class="btn" onclick={() => close(null)} disabled={busy}>Cancel</button>
-    <button class="btn primary" onclick={create} disabled={!valid || busy}>{busy ? "Creating…" : "Create vault"}</button>
+    <button class="btn" onclick={() => close(null)} disabled={busy}>{t("Cancel")}</button>
+    <button class="btn primary" onclick={create} disabled={!valid || busy}>{busy ? t("Creating…") : t("Create vault")}</button>
   {/snippet}
 </Modal>
 

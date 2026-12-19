@@ -1,5 +1,6 @@
 <script lang="ts">
   import { api } from "../lib/api";
+  import { t } from "../lib/i18n.svelte";
   import type { StrengthReport } from "../lib/types";
   import PasswordInput from "./PasswordInput.svelte";
   import StrengthBar from "./StrengthBar.svelte";
@@ -7,13 +8,14 @@
   let {
     password = $bindable(""),
     valid = $bindable(false),
-    label = "Master password",
+    replacing = false,
     onenter = undefined,
     autofocus = true,
   }: {
     password?: string;
     valid?: boolean;
-    label?: string;
+    /** Setting a new master password for an existing vault. */
+    replacing?: boolean;
     onenter?: () => void;
     autofocus?: boolean;
   } = $props();
@@ -52,25 +54,25 @@
 
 <div class="fields">
   <div>
-    <label class="field-label" for="mp-new">{label}</label>
-    <PasswordInput id="mp-new" bind:value={password} placeholder="At least 8 characters - a passphrase is ideal" {autofocus} large />
+    <label class="field-label" for="mp-new">{replacing ? t("New master password") : t("Master password")}</label>
+    <PasswordInput id="mp-new" bind:value={password} placeholder={t("At least 8 characters - a passphrase is ideal")} {autofocus} large />
     <div class="meter">
       {#if report}
         <StrengthBar score={report.score} label={report.label} />
         <p class="hint" class:error-text={problem !== null}>
-          {#if problem}{problem}{:else if report.score >= 80}Great choice. It would take {report.crack_time} to crack.{:else}It would take {report.crack_time} to crack.{/if}
+          {#if problem}{problem}{:else if report.score >= 80}{t("Great choice. It would take {time} to crack.", { time: report.crack_time })}{:else}{t("It would take {time} to crack.", { time: report.crack_time })}{/if}
         </p>
       {:else}
-        <p class="hint">Tip: 4-6 random words (try the passphrase generator) are easy to remember and very hard to crack.</p>
+        <p class="hint">{t("Tip: 4-6 random words (try the passphrase generator) are easy to remember and very hard to crack.")}</p>
       {/if}
     </div>
   </div>
   <div>
-    <label class="field-label" for="mp-confirm">Confirm {label.toLowerCase()}</label>
+    <label class="field-label" for="mp-confirm">{replacing ? t("Confirm the new master password") : t("Confirm the master password")}</label>
     <PasswordInput
       id="mp-confirm"
       bind:value={confirm}
-      placeholder="Type it again"
+      placeholder={t("Type it again")}
       invalid={mismatch}
       oninput={() => (touchedConfirm = false)}
       onenter={() => {
@@ -79,7 +81,7 @@
       }}
       large
     />
-    {#if mismatch}<p class="hint error-text">The two passwords don't match.</p>{/if}
+    {#if mismatch}<p class="hint error-text">{t("The two passwords don't match.")}</p>{/if}
   </div>
 </div>
 

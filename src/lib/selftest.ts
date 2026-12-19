@@ -163,6 +163,28 @@ export async function runSelfTest(): Promise<void> {
       return `${Math.round(g.entropy_bits)} bits`;
     });
 
+    await step("language", async () => {
+      const lang = () => document.documentElement.lang;
+      ui.info = await api.setLanguage("pt-BR");
+      await tick();
+      if (lang() !== "pt-BR") throw new Error(`lang is ${lang()}`);
+      const menu = document.querySelector(".menubar")?.textContent ?? "";
+      if (!menu.includes("Ferramentas")) throw new Error(`the menu is not translated: ${menu.slice(0, 60)}`);
+      const info = await api.appInfo();
+      const none = { ...info.generator.password, use_lower: false, use_upper: false, use_digits: false, use_symbols: false };
+      let message = "";
+      try {
+        await api.generate("password", none, info.generator.passphrase);
+      } catch (e) {
+        message = errorMessage(e);
+      }
+      if (message !== "Selecione pelo menos um tipo de caractere.") throw new Error(`backend message: ${message}`);
+      ui.info = await api.setLanguage("en");
+      await tick();
+      if (lang() !== "en") throw new Error("could not switch back to English");
+      return "pt-BR and back";
+    });
+
     await step("lock and unlock", async () => {
       await api.lock();
       ui.onLocked(null);

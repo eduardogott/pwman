@@ -8,6 +8,7 @@ use base64::engine::general_purpose::{STANDARD, URL_SAFE};
 use hmac::{Hmac, KeyInit, Mac};
 
 use crate::models::TotpConfig;
+use crate::tr;
 
 pub const ALGORITHMS: [&str; 3] = ["SHA1", "SHA256", "SHA512"];
 const B32_ALPHABET: &[u8; 32] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
@@ -23,12 +24,12 @@ fn b32_value(c: u8) -> Option<u8> {
 /// Decode unpadded upper-case base32 (trailing bits are ignored, like most authenticators).
 pub fn base32_decode(secret: &str) -> Result<Vec<u8>> {
     if matches!(secret.len() % 8, 1 | 3 | 6) {
-        return Err("The 2FA secret is not valid base32 (wrong length).".into());
+        return Err(tr!("The 2FA secret is not valid base32 (wrong length)."));
     }
     let mut out = Vec::with_capacity(secret.len() * 5 / 8);
     let (mut buffer, mut bits) = (0u32, 0u32);
     for c in secret.bytes() {
-        let v = b32_value(c).ok_or("The 2FA secret is not valid base32.")?;
+        let v = b32_value(c).ok_or_else(|| tr!("The 2FA secret is not valid base32."))?;
         buffer = (buffer << 5) | u32::from(v);
         bits += 5;
         if bits >= 8 {
@@ -63,17 +64,20 @@ pub fn normalize_secret(secret: &str) -> Result<String> {
     let cleaned: String =
         secret.chars().filter(|c| !c.is_whitespace() && *c != '-' && *c != '=').flat_map(char::to_uppercase).collect();
     if cleaned.is_empty() {
-        return Err("The 2FA secret is empty.".into());
+        return Err(tr!("The 2FA secret is empty."));
     }
     let mut bad: Vec<char> = cleaned.chars().filter(|c| !c.is_ascii() || b32_value(*c as u8).is_none()).collect();
     if !bad.is_empty() {
         bad.sort_unstable();
         bad.dedup();
         let list: Vec<String> = bad.iter().map(char::to_string).collect();
-        return Err(format!("The 2FA secret contains characters that are not valid base32: {}", list.join(" ")));
+        return Err(tr!(
+            "The 2FA secret contains characters that are not valid base32: {chars}",
+            chars = list.join(" ")
+        ));
     }
     if base32_decode(&cleaned)?.len() < 5 {
-        return Err("The 2FA secret is too short.".into());
+        return Err(tr!("The 2FA secret is too short."));
     }
     Ok(cleaned)
 }
@@ -89,7 +93,7 @@ fn hmac_digest<M: Mac + KeyInit>(key: &[u8], msg: &[u8]) -> Vec<u8> {
 /// The code for `config` at unix time `at` (seconds).
 pub fn generate_at(config: &TotpConfig, at: u64) -> Result<String> {
     if config.period == 0 || !(1..=10).contains(&config.digits) {
-        return Err("Invalid 2FA settings.".into());
+        return Err(tr!("Invalid 2FA settings."));
     }
     let counter = at / u64::from(config.period);
     let key = base32_decode(&config.secret)?;
@@ -98,7 +102,7 @@ pub fn generate_at(config: &TotpConfig, at: u64) -> Result<String> {
         "SHA1" => hmac_digest::<Hmac<sha1::Sha1>>(&key, &msg),
         "SHA256" => hmac_digest::<Hmac<sha2::Sha256>>(&key, &msg),
         "SHA512" => hmac_digest::<Hmac<sha2::Sha512>>(&key, &msg),
-        other => return Err(format!("Unsupported TOTP algorithm: {other}")),
+        other => return Err(tr!("Unsupported 2FA algorithm: {name}", name = other)),
     };
     let offset = (mac[mac.len() - 1] & 0x0F) as usize;
     let value = u32::from_be_bytes([mac[offset], mac[offset + 1], mac[offset + 2], mac[offset + 3]]) & 0x7FFF_FFFF;
@@ -132,13 +136,13 @@ pub fn validate(mut config: TotpConfig) -> Result<TotpConfig> {
     config.secret = normalize_secret(&config.secret)?;
     config.algorithm = config.algorithm.to_uppercase();
     if !ALGORITHMS.contains(&config.algorithm.as_str()) {
-        return Err(format!("Unsupported algorithm {} (use SHA1, SHA256 or SHA512).", config.algorithm));
+        return Err(tr!("Unsupported algorithm {name} (use SHA1, SHA256 or SHA512).", name = config.algorithm));
     }
     if !(6..=8).contains(&config.digits) {
-        return Err("2FA codes must have 6, 7 or 8 digits.".into());
+        return Err(tr!("2FA codes must have 6, 7 or 8 digits."));
     }
     if !(5..=300).contains(&config.period) {
-        return Err("The 2FA period must be between 5 and 300 seconds.".into());
+        return Err(tr!("The 2FA period must be between 5 and 300 seconds."));
     }
     config.issuer = config.issuer.trim().to_string();
     config.account = config.account.trim().to_string();
@@ -205,15 +209,15 @@ fn param<'a>(params: &'a [(String, String)], key: &str) -> Option<&'a str> {
 }
 
 pub fn parse_otpauth_uri(uri: &str) -> Result<TotpConfig> {
-    let (scheme, host, path, query) = split_uri(uri.trim()).ok_or("Not an otpauth:// link.")?;
+    let (scheme, host, path, query) = split_uri(uri.trim()).ok_or_else(|| tr!("Not an otpauth:// link."))?;
     if scheme != "otpauth" {
-        return Err("Not an otpauth:// link.".into());
+        return Err(tr!("Not an otpauth:// link."));
     }
     if host != "totp" {
-        return Err("Only time-based (TOTP) codes are supported, not counter-based (HOTP).".into());
+        return Err(tr!("Only time-based (TOTP) codes are supported, not counter-based (HOTP)."));
     }
     let params = query_params(&query);
-    let secret = param(&params, "secret").ok_or("The otpauth link has no secret.")?;
+    let secret = param(&params, "secret").ok_or_else(|| tr!("The otpauth link has no secret."))?;
     let label = percent_decode(&path);
     let (mut issuer, account) = match label.split_once(':') {
         Some((i, a)) => (i.trim().to_string(), a.trim().to_string()),
@@ -225,7 +229,7 @@ pub fn parse_otpauth_uri(uri: &str) -> Result<TotpConfig> {
     let parse_num = |key: &str, default: u32| -> Result<u32> {
         match param(&params, key) {
             None => Ok(default),
-            Some(v) => v.trim().parse().map_err(|_| "The otpauth link has invalid digits/period values.".to_string()),
+            Some(v) => v.trim().parse().map_err(|_| tr!("The otpauth link has invalid digits/period values.")),
         }
     };
     validate(TotpConfig {
@@ -258,11 +262,15 @@ pub fn to_otpauth_uri(config: &TotpConfig, fallback_label: &str) -> String {
 
 // --------------------------------------------------------------------------- Google Authenticator export
 
+fn damaged_export() -> String {
+    tr!("The export link's data is damaged.")
+}
+
 fn read_varint(data: &[u8], pos: &mut usize) -> Result<u64> {
     let mut result = 0u64;
     let mut shift = 0;
     loop {
-        let byte = *data.get(*pos).ok_or("Truncated data")?;
+        let byte = *data.get(*pos).ok_or_else(damaged_export)?;
         *pos += 1;
         result |= u64::from(byte & 0x7F) << shift;
         if byte & 0x80 == 0 {
@@ -270,7 +278,7 @@ fn read_varint(data: &[u8], pos: &mut usize) -> Result<u64> {
         }
         shift += 7;
         if shift > 63 {
-            return Err("Varint too long".into());
+            return Err(damaged_export());
         }
     }
 }
@@ -285,7 +293,7 @@ fn parse_fields(data: &[u8]) -> Result<Vec<(u64, Field<'_>)>> {
     let mut out = Vec::new();
     let mut pos = 0;
     let take = |pos: &mut usize, n: usize| -> Result<&[u8]> {
-        let end = pos.checked_add(n).filter(|e| *e <= data.len()).ok_or("Truncated data")?;
+        let end = pos.checked_add(n).filter(|e| *e <= data.len()).ok_or_else(damaged_export)?;
         let slice = &data[*pos..end];
         *pos = end;
         Ok(slice)
@@ -301,7 +309,7 @@ fn parse_fields(data: &[u8]) -> Result<Vec<(u64, Field<'_>)>> {
             }
             1 => Field::Bytes(take(&mut pos, 8)?),
             5 => Field::Bytes(take(&mut pos, 4)?),
-            _ => return Err("Unsupported protobuf wire type".into()),
+            _ => return Err(damaged_export()),
         };
         out.push((field_no, value));
     }
@@ -310,21 +318,20 @@ fn parse_fields(data: &[u8]) -> Result<Vec<(u64, Field<'_>)>> {
 
 /// Decode a Google Authenticator "Transfer accounts" QR code.
 pub fn parse_migration_uri(uri: &str) -> Result<Vec<TotpConfig>> {
-    let (scheme, _host, _path, query) = split_uri(uri.trim()).ok_or("Not a Google Authenticator export link.")?;
+    let (scheme, _host, _path, query) =
+        split_uri(uri.trim()).ok_or_else(|| tr!("Not a Google Authenticator export link."))?;
     if scheme != "otpauth-migration" {
-        return Err("Not a Google Authenticator export link.".into());
+        return Err(tr!("Not a Google Authenticator export link."));
     }
     let params = query_params(&query);
-    let data = param(&params, "data").ok_or("The export link has no data.")?;
+    let data = param(&params, "data").ok_or_else(|| tr!("The export link has no data."))?;
     // A literal '+' may have been turned into a space by query decoding.
     let mut data = data.replace(' ', "+");
     while data.len() % 4 != 0 {
         data.push('=');
     }
-    let raw = STANDARD
-        .decode(data.as_bytes())
-        .or_else(|_| URL_SAFE.decode(data.as_bytes()))
-        .map_err(|_| "The export link's data is not valid.".to_string())?;
+    let raw =
+        STANDARD.decode(data.as_bytes()).or_else(|_| URL_SAFE.decode(data.as_bytes())).map_err(|_| damaged_export())?;
     let mut configs = Vec::new();
     for (field_no, value) in parse_fields(&raw)? {
         let (1, Field::Bytes(otp)) = (field_no, value) else { continue };
@@ -366,7 +373,7 @@ pub fn parse_migration_uri(uri: &str) -> Result<Vec<TotpConfig>> {
         })?);
     }
     if configs.is_empty() {
-        return Err("The export contains no time-based (TOTP) accounts.".into());
+        return Err(tr!("The export contains no time-based (TOTP) accounts."));
     }
     Ok(configs)
 }

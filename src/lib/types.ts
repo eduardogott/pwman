@@ -1,5 +1,7 @@
 // Mirrors the Rust DTOs in src-tauri/src/dto.rs and commands.rs.
 
+import type { Language, LanguageSetting } from "./i18n.svelte";
+
 export type Theme = "system" | "light" | "dark";
 export type StrengthLabel = "Empty" | "Very weak" | "Weak" | "Fair" | "Good" | "Strong";
 
@@ -45,8 +47,12 @@ export interface AppInfo {
   vault_exists: boolean;
   recent: RecentVault[];
   theme: Theme;
+  /** The language in use. */
+  language: Language;
+  language_setting: LanguageSetting;
   unlocked: boolean;
   data_dir: string;
+  portable: boolean;
   self_test: boolean;
   generator: GeneratorSettings;
   templates: Template[];
@@ -306,6 +312,26 @@ export interface Generated {
   value: string;
   entropy_bits: number;
   report: StrengthReport;
+}
+
+export interface MergeSummary {
+  added: string[];
+  updated: string[];
+  kept: number;
+  history_added: number;
+  unchanged: number;
+  duplicates: number;
+  folders_added: string[];
+}
+
+export interface MergeFile {
+  path: string;
+  name: string;
+}
+
+export interface MergePreview {
+  name: string;
+  summary: MergeSummary;
 }
 
 export interface QrMatrix {

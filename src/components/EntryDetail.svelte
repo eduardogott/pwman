@@ -1,9 +1,11 @@
 <script lang="ts">
   import { api } from "../lib/api";
   import * as A from "../lib/actions";
-  import { avatarColor, avatarLetter, formatDate, formatDateTime, MOD, plural } from "../lib/format";
+  import { avatarColor, avatarLetter, formatDate, formatDateTime, MOD } from "../lib/format";
+  import { t, tData, tn } from "../lib/i18n.svelte";
   import { contextMenu } from "../lib/menu.svelte";
   import type { EntryDetail, FieldKind, SecretRef } from "../lib/types";
+  import { typeName } from "../lib/templates";
   import { ui } from "../lib/ui.svelte";
   import ColoredText from "./ColoredText.svelte";
   import Icon from "./Icon.svelte";
@@ -79,14 +81,14 @@
     if (!detail) return;
     const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
     contextMenu.show(new MouseEvent("contextmenu", { clientX: r.right - 220, clientY: r.bottom + 4 }), [
-      { label: "Move to folder…", icon: "move", action: () => A.moveEntries([id]), disabled: archived },
-      { label: "Show password in large type", icon: "type", shortcut: `${MOD}+Shift+P`, action: () => A.largeType(id), disabled: !detail.password_length },
-      ...(detail.template === "wifi" ? [{ label: "Show QR code to join…", icon: "qr", action: () => A.wifiQr(id) }] : []),
-      { label: "Password history…", icon: "history", action: () => A.showHistory(id) },
+      { label: t("Move to folder…"), icon: "move", action: () => A.moveEntries([id]), disabled: archived },
+      { label: t("Show password in large type"), icon: "type", shortcut: `${MOD}+Shift+P`, action: () => A.largeType(id), disabled: !detail.password_length },
+      ...(detail.template === "wifi" ? [{ label: t("Show QR code to join…"), icon: "qr", action: () => A.wifiQr(id) }] : []),
+      { label: t("Password history…"), icon: "history", action: () => A.showHistory(id) },
       { separator: true },
       archived
-        ? { label: "Restore from archive", icon: "restore", shortcut: "Del", action: () => A.restoreEntry(id) }
-        : { label: "Archive", icon: "archive", shortcut: "Del", action: () => A.archiveEntry(id) },
+        ? { label: t("Restore from archive"), icon: "restore", shortcut: "Del", action: () => A.restoreEntry(id) }
+        : { label: t("Archive"), icon: "archive", shortcut: "Del", action: () => A.archiveEntry(id) },
     ]);
     e.stopPropagation();
   }
@@ -94,19 +96,19 @@
   const ageText = $derived.by(() => {
     const days = detail?.report?.age_days;
     if (days === null || days === undefined) return "";
-    if (days < 1) return "today";
-    if (days < 60) return `${plural(days, "day")} ago`;
-    if (days < 730) return `${plural(Math.round(days / 30.4), "month")} ago`;
-    return `${plural(Math.floor(days / 365), "year")} ago`;
+    if (days < 1) return t("today");
+    if (days < 60) return tn("{n} day ago", "{n} days ago", days);
+    if (days < 730) return tn("{n} month ago", "{n} months ago", Math.round(days / 30.4));
+    return tn("{n} year ago", "{n} years ago", Math.floor(days / 365));
   });
 
   const parts = $derived(
     detail?.report
       ? [
-          { label: "Strength", value: detail.report.strength_score },
-          { label: "Length", value: detail.report.length_score },
-          { label: "Variety", value: detail.report.variety_score },
-          ...(detail.report.age_score !== null ? [{ label: "Age", value: detail.report.age_score }] : []),
+          { label: t("Strength"), value: detail.report.strength_score },
+          { label: t("Length"), value: detail.report.length_score },
+          { label: t("Variety"), value: detail.report.variety_score },
+          ...(detail.report.age_score !== null ? [{ label: t("Age"), value: detail.report.age_score }] : []),
         ]
       : [],
   );
@@ -118,10 +120,10 @@
       <div class="archived-banner" role="status">
         <Icon name="archive" size={18} />
         <span>
-          <strong>Archived {formatDateTime(detail.archived_at)}.</strong>
-          It's kept, but hidden everywhere else and left out of the security report.
+          <strong>{t("Archived {when}.", { when: formatDateTime(detail.archived_at) })}</strong>
+          {t("It's kept, but hidden everywhere else and left out of the security report.")}
         </span>
-        <button class="btn" onclick={() => A.restoreEntry(id)}><Icon name="restore" size={16} /> Restore</button>
+        <button class="btn" onclick={() => A.restoreEntry(id)}><Icon name="restore" size={16} /> {t("Restore")}</button>
       </div>
     {/if}
     <header>
@@ -133,7 +135,7 @@
         <div class="crumbs">
           {#if template.id}
             <button class="crumb" onclick={() => (ui.filter = { kind: "type", id: template.id })}>
-              <Icon name={template.icon} size={14} /> {template.label}
+              <Icon name={template.icon} size={14} /> {typeName(template)}
             </button>
           {/if}
           {#if detail.folder}
@@ -147,11 +149,11 @@
         </div>
       </div>
       <div class="head-actions">
-        <button class="icon-btn lg" class:fav={detail.favorite} title={detail.favorite ? "Remove from favorites" : "Add to favorites"} onclick={() => A.toggleFavorite(id)}>
+        <button class="icon-btn lg" class:fav={detail.favorite} title={detail.favorite ? t("Remove from favorites") : t("Add to favorites")} onclick={() => A.toggleFavorite(id)}>
           <Icon name={detail.favorite ? "star-filled" : "star"} size={19} />
         </button>
-        <button class="btn" onclick={() => A.editEntry(id)}><Icon name="edit" size={16} /> Edit</button>
-        <button class="icon-btn lg" title="More" onclick={moreMenu}><Icon name="more" size={19} /></button>
+        <button class="btn" onclick={() => A.editEntry(id)}><Icon name="edit" size={16} /> {t("Edit")}</button>
+        <button class="icon-btn lg" title={t("More")} onclick={moreMenu}><Icon name="more" size={19} /></button>
       </div>
     </header>
 
@@ -159,31 +161,31 @@
     <div class="card fields">
       {#if detail.username}
         <div class="field">
-          <span class="name" title={template.username ?? "Username"}>{template.username ?? "Username"}</span>
+          <span class="name" title={tData(template.username ?? "Username")}>{tData(template.username ?? "Username")}</span>
           <span class="value selectable">{detail.username}</span>
           <span class="actions">
-            <button class="icon-btn" title="Copy username ({MOD}+B)" onclick={() => A.copySecret({ kind: "username" }, id)}><Icon name="copy" size={17} /></button>
+            <button class="icon-btn" title={`${t("Copy username")} (${MOD}+B)`} onclick={() => A.copySecret({ kind: "username" }, id)}><Icon name="copy" size={17} /></button>
           </span>
         </div>
       {/if}
 
       {#if detail.password_length > 0}
         <div class="field">
-          <span class="name" title={template.password ?? "Password"}>{template.password ?? "Password"}</span>
+          <span class="name" title={tData(template.password ?? "Password")}>{tData(template.password ?? "Password")}</span>
           <span class="value password selectable">
             {#if revealed.password !== undefined}<ColoredText text={revealed.password} />{:else}<span class="dots">{"•".repeat(Math.min(detail.password_length, 18))}</span>{/if}
           </span>
           <span class="actions">
-            <button class="icon-btn" title={revealed.password !== undefined ? "Hide" : "Show"} onclick={() => toggleReveal({ kind: "password" })}>
+            <button class="icon-btn" title={revealed.password !== undefined ? t("Hide") : t("Show")} onclick={() => toggleReveal({ kind: "password" })}>
               <Icon name={revealed.password !== undefined ? "eye-off" : "eye"} size={17} />
             </button>
-            <button class="icon-btn" title="Show in large type ({MOD}+Shift+P)" onclick={() => A.largeType(id)}><Icon name="type" size={17} /></button>
-            <button class="icon-btn" title="Copy password ({MOD}+C)" onclick={() => A.copySecret({ kind: "password" }, id)}><Icon name="copy" size={17} /></button>
+            <button class="icon-btn" title={`${t("Show in large type")} (${MOD}+Shift+P)`} onclick={() => A.largeType(id)}><Icon name="type" size={17} /></button>
+            <button class="icon-btn" title={`${t("Copy password")} (${MOD}+C)`} onclick={() => A.copySecret({ kind: "password" }, id)}><Icon name="copy" size={17} /></button>
           </span>
         </div>
         {#if detail.report}
           <div class="field rating">
-            <span class="name">Rating</span>
+            <span class="name">{t("Rating")}</span>
             <div class="value rating-body">
               <StrengthBar score={detail.report.score} label={detail.report.label} />
               <div class="parts">
@@ -196,10 +198,10 @@
               </div>
               <ul class="notes">
                 {#if detail.report.reused_count > 0}
-                  <li class="warn">Also used by {detail.report.reused_count === 1 ? "another entry" : `${detail.report.reused_count} other entries`} - use a unique password for every site.</li>
+                  <li class="warn">{tn("Also used by another entry - use a unique password for every site.", "Also used by {n} other entries - use a unique password for every site.", detail.report.reused_count)}</li>
                 {/if}
                 {#each detail.report.feedback.slice(0, 2) as f (f)}<li>{f}</li>{/each}
-                <li class="muted">Would take {detail.report.crack_time} to crack{ageText ? ` · changed ${ageText}` : ""}</li>
+                <li class="muted">{t("Would take {time} to crack", { time: detail.report.crack_time })}{ageText ? ` · ${t("changed {when}", { when: ageText })}` : ""}</li>
               </ul>
             </div>
           </div>
@@ -208,18 +210,18 @@
 
       {#if detail.totp}
         <div class="field">
-          <span class="name">2FA code</span>
+          <span class="name">{t("2FA code")}</span>
           <div class="value"><TotpDisplay {id} /></div>
         </div>
       {/if}
 
       {#if detail.url}
         <div class="field">
-          <span class="name" title={template.url ?? "Website"}>{template.url ?? "Website"}</span>
-          <button class="value link selectable" title="Open {detail.url}" onclick={() => A.openWebsite(id)}>{detail.url}</button>
+          <span class="name" title={tData(template.url ?? "Website")}>{tData(template.url ?? "Website")}</span>
+          <button class="value link selectable" title={t("Open {url}", { url: detail.url })} onclick={() => A.openWebsite(id)}>{detail.url}</button>
           <span class="actions">
-            <button class="icon-btn" title="Open website ({MOD}+U)" onclick={() => A.openWebsite(id)}><Icon name="external" size={17} /></button>
-            <button class="icon-btn" title="Copy address" onclick={() => A.copySecret({ kind: "url" }, id)}><Icon name="copy" size={17} /></button>
+            <button class="icon-btn" title={`${t("Open website")} (${MOD}+U)`} onclick={() => A.openWebsite(id)}><Icon name="external" size={17} /></button>
+            <button class="icon-btn" title={t("Copy address")} onclick={() => A.copySecret({ kind: "url" }, id)}><Icon name="copy" size={17} /></button>
           </span>
         </div>
       {/if}
@@ -229,51 +231,51 @@
         {@const kind = fieldKind(f.name)}
         {@const shown = f.hidden ? revealed[k] : (f.value ?? "")}
         <div class="field" class:tall={shown !== undefined && shown.includes("\n")}>
-          <span class="name" title={f.name}>{f.name}</span>
+          <span class="name" title={tData(f.name)}>{tData(f.name)}</span>
           <span class="value selectable" class:mono={(f.hidden && shown !== undefined) || kind === "card-number"} class:multi={shown?.includes("\n")}>
             {#if shown !== undefined}{display(shown, kind)}{:else}<span class="dots">{"•".repeat(Math.min(f.length, 18))}</span>{/if}
           </span>
           <span class="actions">
             {#if f.hidden}
-              <button class="icon-btn" title={revealed[k] !== undefined ? "Hide" : "Show"} onclick={() => toggleReveal({ kind: "field", index: f.index })}>
+              <button class="icon-btn" title={revealed[k] !== undefined ? t("Hide") : t("Show")} onclick={() => toggleReveal({ kind: "field", index: f.index })}>
                 <Icon name={revealed[k] !== undefined ? "eye-off" : "eye"} size={17} />
               </button>
-              <button class="icon-btn" title="Show in large type" onclick={() => A.largeTypeField(id, f.index, f.name)}><Icon name="type" size={17} /></button>
+              <button class="icon-btn" title={t("Show in large type")} onclick={() => A.largeTypeField(id, f.index, tData(f.name))}><Icon name="type" size={17} /></button>
             {/if}
-            <button class="icon-btn" title="Copy {f.name}" onclick={() => A.copySecret({ kind: "field", index: f.index }, id)}><Icon name="copy" size={17} /></button>
+            <button class="icon-btn" title={t("Copy {name}", { name: tData(f.name) })} onclick={() => A.copySecret({ kind: "field", index: f.index }, id)}><Icon name="copy" size={17} /></button>
           </span>
         </div>
       {/each}
 
       {#if template.id === "wifi" && !archived}
         <div class="field">
-          <span class="name">Share</span>
-          <span class="value muted small">Let a phone join by scanning a code.</span>
+          <span class="name">{t("Share")}</span>
+          <span class="value muted small">{t("Let a phone join by scanning a code.")}</span>
           <span class="actions">
-            <button class="btn" onclick={() => A.wifiQr(id)}><Icon name="qr" size={16} /> Show QR code</button>
+            <button class="btn" onclick={() => A.wifiQr(id)}><Icon name="qr" size={16} /> {t("Show QR code")}</button>
           </span>
         </div>
       {/if}
 
       {#if !detail.username && !detail.password_length && !detail.totp && !detail.url && !detail.fields.length && !detail.notes}
-        <p class="nothing muted">This entry has no details yet. <button class="btn link" onclick={() => A.editEntry(id)}>Add some</button></p>
+        <p class="nothing muted">{t("This entry has no details yet.")} <button class="btn link" onclick={() => A.editEntry(id)}>{t("Add some")}</button></p>
       {/if}
     </div>
     {/if}
 
     {#if detail.notes}
       <div class="card notes-card">
-        <span class="name">{template.notes}</span>
+        <span class="name">{tData(template.notes)}</span>
         <p class="notes-text selectable">{detail.notes}</p>
       </div>
     {/if}
 
     <footer class="meta">
-      <span>Created {formatDate(detail.created_at)}</span>
-      <span>Modified {formatDate(detail.updated_at)}</span>
-      {#if detail.password_length}<span>Password changed {formatDate(detail.password_changed_at)}</span>{/if}
+      <span>{t("Created {date}", { date: formatDate(detail.created_at) })}</span>
+      <span>{t("Modified {date}", { date: formatDate(detail.updated_at) })}</span>
+      {#if detail.password_length}<span>{t("Password changed {date}", { date: formatDate(detail.password_changed_at) })}</span>{/if}
       {#if detail.history_count}
-        <button class="btn link" onclick={() => A.showHistory(id)}><Icon name="history" size={14} /> {plural(detail.history_count, "older password")}</button>
+        <button class="btn link" onclick={() => A.showHistory(id)}><Icon name="history" size={14} /> {tn("{n} older password", "{n} older passwords", detail.history_count)}</button>
       {/if}
     </footer>
   </article>
@@ -389,7 +391,7 @@
 
   .field {
     display: grid;
-    grid-template-columns: 120px 1fr auto;
+    grid-template-columns: 136px 1fr auto;
     align-items: center;
     gap: 12px;
     min-height: 56px;
@@ -404,9 +406,8 @@
     color: var(--muted);
     font-size: 13px;
     font-weight: 500;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    line-height: 1.3;
+    overflow-wrap: anywhere;
   }
 
   .value {

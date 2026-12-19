@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use pwman_core::config::AppConfig;
 use pwman_core::models::Entry;
-use pwman_core::{Vault, strength};
+use pwman_core::{Vault, strength, tr, trn};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 use zeroize::Zeroizing;
@@ -27,15 +27,17 @@ pub struct Inner {
     /// A freshly created recovery key, until the user has saved it.
     pub recovery_key: Option<Zeroizing<String>>,
     pub pending_import: Option<PendingImport>,
+    /// Another vault, unlocked to be merged into this one (dropping it wipes it).
+    pub pending_merge: Option<Vault>,
 }
 
 impl Inner {
     pub fn vault(&self) -> Result<&Vault, String> {
-        self.vault.as_ref().ok_or_else(|| "The vault is locked.".to_string())
+        self.vault.as_ref().ok_or_else(|| tr!("The vault is locked."))
     }
 
     pub fn vault_mut(&mut self) -> Result<&mut Vault, String> {
-        self.vault.as_mut().ok_or_else(|| "The vault is locked.".to_string())
+        self.vault.as_mut().ok_or_else(|| tr!("The vault is locked."))
     }
 
     pub fn save_config(&self) {
@@ -88,6 +90,7 @@ pub fn lock_vault(app: &AppHandle, reason: Option<&str>) {
         inner.pending_recovery = None;
         inner.recovery_key = None;
         inner.pending_import = None;
+        inner.pending_merge = None;
         had
     };
     strength::clear_cache();
@@ -120,14 +123,14 @@ pub fn apply_window_settings(app: &AppHandle) {
 pub fn on_system_lock(app: &AppHandle) {
     let lock = app.state::<AppState>().lock().vault.as_ref().is_some_and(|v| v.settings.lock_on_system_lock);
     if lock {
-        lock_vault(app, Some("Locked because the computer was locked."));
+        lock_vault(app, Some(&tr!("Locked because the computer was locked.")));
     }
 }
 
 pub fn on_minimized(app: &AppHandle) {
     let lock = app.state::<AppState>().lock().vault.as_ref().is_some_and(|v| v.settings.lock_on_minimize);
     if lock {
-        lock_vault(app, Some("Locked because the window was minimized."));
+        lock_vault(app, Some(&tr!("Locked because the window was minimized.")));
     }
 }
 
@@ -139,8 +142,12 @@ pub fn start_auto_lock(app: AppHandle) {
             let state = app.state::<AppState>();
             let minutes = state.lock().vault.as_ref().map(|v| v.settings.auto_lock_minutes).unwrap_or(0);
             if minutes > 0 && state.idle_for() >= Duration::from_secs(u64::from(minutes) * 60) {
-                let unit = if minutes == 1 { "minute" } else { "minutes" };
-                lock_vault(&app, Some(&format!("Locked after {minutes} {unit} without activity.")));
+                let reason = trn!(
+                    "Locked after {n} minute without activity.",
+                    "Locked after {n} minutes without activity.",
+                    minutes
+                );
+                lock_vault(&app, Some(&reason));
             }
         }
     });

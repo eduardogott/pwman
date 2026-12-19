@@ -3,6 +3,7 @@
   import type { VaultView } from "../lib/types";
   import MasterPasswordFields from "../components/MasterPasswordFields.svelte";
   import Modal from "../components/Modal.svelte";
+  import { t } from "../lib/i18n.svelte";
 
   let { close }: { close: (view: VaultView | null) => void } = $props();
 
@@ -50,13 +51,13 @@
   }
 </script>
 
-<Modal title={step === 1 ? "Forgot your master password?" : "Choose a new master password"} width={520} onclose={cancel} {busy}>
+<Modal title={step === 1 ? t("Forgot your master password?") : t("Choose a new master password")} width={520} onclose={cancel} {busy}>
   {#if step === 1}
     <form id="recover-form" onsubmit={checkKey}>
       <p class="intro">
-        Enter the recovery key you saved when you created this vault. Upper/lower case and dashes don't matter.
+        {t("Enter the recovery key you saved when you created this vault. Upper/lower case and dashes don't matter.")}
       </p>
-      <label class="field-label" for="recovery-key">Recovery key</label>
+      <label class="field-label" for="recovery-key">{t("Recovery key")}</label>
       <input
         id="recovery-key"
         class="input mono key"
@@ -71,19 +72,19 @@
     </form>
   {:else}
     <p class="intro">
-      Your recovery key was accepted. Your existing recovery key keeps working; you can create a new one later in Settings.
+      {t("Your recovery key was accepted. Your existing recovery key keeps working; you can create a new one later in Settings.")}
     </p>
-    <MasterPasswordFields bind:password bind:valid label="New master password" onenter={finish} />
+    <MasterPasswordFields bind:password bind:valid replacing onenter={finish} />
     {#if error}<p class="error-text err">{error}</p>{/if}
   {/if}
   {#snippet footer()}
-    <button class="btn" onclick={cancel} disabled={busy}>Cancel</button>
+    <button class="btn" onclick={cancel} disabled={busy}>{t("Cancel")}</button>
     {#if step === 1}
       <button class="btn primary" type="submit" form="recover-form" disabled={!key.trim() || busy}>
-        {busy ? "Checking…" : "Continue"}
+        {busy ? t("Checking…") : t("Continue")}
       </button>
     {:else}
-      <button class="btn primary" onclick={finish} disabled={!valid || busy}>{busy ? "Saving…" : "Set password and unlock"}</button>
+      <button class="btn primary" onclick={finish} disabled={!valid || busy}>{busy ? t("Saving…") : t("Set password and unlock")}</button>
     {/if}
   {/snippet}
 </Modal>

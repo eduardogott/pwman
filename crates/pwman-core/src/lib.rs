@@ -6,6 +6,8 @@ pub mod config;
 pub mod crypto;
 pub mod csv_io;
 pub mod generator;
+pub mod i18n;
+pub mod merge;
 pub mod models;
 pub mod strength;
 pub mod templates;

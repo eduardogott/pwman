@@ -2,6 +2,7 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import type { LanguageSetting } from "./i18n.svelte";
 import type {
   AppInfo,
   BackupDone,
@@ -13,6 +14,9 @@ import type {
   GeneratorSettings,
   HistoryItem,
   ImportPreview,
+  MergeFile,
+  MergePreview,
+  MergeSummary,
   PassphraseOptions,
   QrMatrix,
   ReportView,
@@ -50,6 +54,7 @@ export const api = {
   appInfo: () => call<AppInfo>("app_info"),
   appReady: () => call<void>("app_ready"),
   setTheme: (theme: Theme) => call<void>("set_theme", { theme }),
+  setLanguage: (setting: LanguageSetting) => call<AppInfo>("set_language", { setting }),
   activity: () => call<void>("activity"),
   lock: () => call<void>("lock"),
   quit: () => call<void>("quit"),
@@ -109,6 +114,11 @@ export const api = {
   verifyMasterPassword: (password: string) => call<boolean>("verify_master_password", { password }),
   exportCsv: (password: string) => call<string | null>("export_csv", { password }),
   backupCopy: () => call<BackupDone | null>("backup_copy"),
+  mergePick: () => call<MergeFile | null>("merge_pick"),
+  mergeUnlock: (path: string, secret: string, recovery: boolean) =>
+    call<MergePreview>("merge_unlock", { path, secret, recovery }),
+  mergeApply: () => call<{ summary: MergeSummary; view: VaultView }>("merge_apply"),
+  mergeCancel: () => call<void>("merge_cancel"),
   snoozeBackupReminder: () => call<VaultView>("snooze_backup_reminder"),
   openBackupsFolder: () => call<void>("open_backups_folder"),
   openDataFolder: () => call<void>("open_data_folder"),

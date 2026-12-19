@@ -1,3 +1,4 @@
+import { locale, t, tn } from "./i18n.svelte";
 import type { StrengthLabel } from "./types";
 
 const AVATAR_COLORS = [
@@ -16,6 +17,19 @@ export function avatarLetter(text: string): string {
   return first.toUpperCase();
 }
 
+/** A strength label ("Very weak"...; English in the data, as it names a CSS colour) for display. */
+export function strengthLabel(label: StrengthLabel | string): string {
+  switch (label) {
+    case "Empty": return t("Empty");
+    case "Very weak": return t("Very weak");
+    case "Weak": return t("Weak");
+    case "Fair": return t("Fair");
+    case "Good": return t("Good");
+    case "Strong": return t("Strong");
+    default: return label;
+  }
+}
+
 /** CSS variable holding the colour for a strength label. */
 export function strengthVar(label: StrengthLabel | string): string {
   const key = label.toLowerCase().replace(/\s+/g, "-");
@@ -26,14 +40,14 @@ export function formatDate(iso: string | null | undefined): string {
   if (!iso) return "-";
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return "-";
-  return d.toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
+  return d.toLocaleDateString(locale(), { day: "numeric", month: "short", year: "numeric" });
 }
 
 export function formatDateTime(iso: string | null | undefined): string {
   if (!iso) return "-";
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return "-";
-  return d.toLocaleString(undefined, {
+  return d.toLocaleString(locale(), {
     day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit",
   });
 }
@@ -44,14 +58,10 @@ export function relativeDate(iso: string | null | undefined): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return "-";
   const days = Math.floor((Date.now() - d.getTime()) / 86_400_000);
-  if (days <= 0) return "today";
-  if (days === 1) return "yesterday";
-  if (days < 31) return `${days} days ago`;
+  if (days <= 0) return t("today");
+  if (days === 1) return t("yesterday");
+  if (days < 31) return tn("{n} day ago", "{n} days ago", days);
   return formatDate(iso);
-}
-
-export function plural(n: number, one: string, many = `${one}s`): string {
-  return `${n} ${n === 1 ? one : many}`;
 }
 
 /** "123456" -> "123 456" */

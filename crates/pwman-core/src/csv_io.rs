@@ -11,7 +11,7 @@ use time::OffsetDateTime;
 use crate::models::{
     CustomField, Entry, TEMPLATES, format_iso, normalize_folder, normalize_template, now_iso, parse_iso, parse_tags,
 };
-use crate::{templates, totp};
+use crate::{templates, totp, tr};
 
 const COLUMN_ALIASES: &[(&str, &[&str])] = &[
     ("title", &["title", "name", "account", "website name", "item name", "entry"]),
@@ -220,18 +220,18 @@ pub fn parse_csv_text(text: &str) -> Result<ImportResult, String> {
         .from_reader(text.as_bytes());
     let mut rows: Vec<Vec<String>> = Vec::new();
     for (i, record) in reader.records().enumerate() {
-        let record = record.map_err(|e| format!("The file couldn't be read as CSV (row {}): {e}", i + 1))?;
+        let record =
+            record.map_err(|e| tr!("The file couldn't be read as CSV (row {row}): {error}", row = i + 1, error = e))?;
         rows.push(record.iter().map(str::to_string).collect());
     }
     let Some(header) = rows.first() else {
-        result.warnings.push("The file is empty.".into());
+        result.warnings.push(tr!("The file is empty."));
         return Ok(result);
     };
     let mapping = map_columns(header);
     if !mapping.iter().any(|(f, _)| *f == "password") {
-        return Err("Couldn't find a 'password' column. Supported exports: Chrome, Edge, Firefox, Bitwarden, \
-                    LastPass, 1Password, KeePass(XC), Proton Pass, Dashlane."
-            .into());
+        return Err(tr!("Couldn't find a “password” column. Supported exports: Chrome, Edge, Firefox, Bitwarden, \
+             LastPass, 1Password, KeePass(XC), Proton Pass, Dashlane."));
     }
     let cell = |row: &[String], field: &str| -> String {
         mapping
@@ -270,7 +270,7 @@ pub fn parse_csv_text(text: &str) -> Result<ImportResult, String> {
             title = username.clone();
         }
         if title.is_empty() {
-            title = format!("Imported entry {line_no}");
+            title = tr!("Imported entry {line}", line = line_no);
         }
         let changed = parse_time(&cell(row, "password_changed")).unwrap_or_else(now_iso);
         let created = parse_time(&cell(row, "created")).unwrap_or_else(|| changed.clone());
@@ -293,7 +293,12 @@ pub fn parse_csv_text(text: &str) -> Result<ImportResult, String> {
         if !secret.is_empty() {
             match totp::parse_any(&secret) {
                 Ok(mut configs) => entry.totp = Some(configs.remove(0)),
-                Err(e) => result.warnings.push(format!("Line {line_no} ({}): 2FA not imported - {e}", entry.title)),
+                Err(e) => result.warnings.push(tr!(
+                    "Line {line} ({title}): 2FA not imported - {error}",
+                    line = line_no,
+                    title = entry.title,
+                    error = e
+                )),
             }
         }
         result.entries.push(entry);
@@ -315,7 +320,8 @@ pub fn decode_text(raw: &[u8]) -> String {
 }
 
 pub fn parse_csv_file(path: &Path) -> Result<ImportResult, String> {
-    let raw = std::fs::read(path).map_err(|e| format!("Couldn't read {}: {e}", path.display()))?;
+    let raw =
+        std::fs::read(path).map_err(|e| tr!("Couldn't read {file}: {error}", file = path.display(), error = e))?;
     parse_csv_text(&decode_text(&raw))
 }
 
