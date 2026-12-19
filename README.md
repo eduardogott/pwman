@@ -29,6 +29,8 @@ TypeScript** interface.
 | **Folders, tags and custom fields** | Put entries in folders (nested, e.g. `Work/Servers`) and give them any number of tags. Drag an entry onto a folder in the sidebar, or right-click it → **Move to folder**. Add custom fields such as a PIN, an account number or a security question; mark a field **hidden** to mask it and copy it like a password. |
 | **Large type** | Shows a password, or any hidden field such as a card number, PIN or licence key, in big, numbered characters with digits and symbols in different colours, for typing it on a TV, phone or console. `Ctrl+Shift+P` or the **T** button. |
 | **Emergency sheet** | `Ctrl+P` prints one A4 page with your recovery key (printed, or boxes to fill in by hand), where the vault and its backups are, and the steps to get back in. Offered when the vault is created and in Settings. |
+| **Merge two vaults** | Changed a copy of your vault on another computer or a USB stick as well? **File → Merge another vault…** brings the two together. Entries are matched one by one and the most recent change wins; nothing is deleted and no password is lost (older ones go into the password history). You see what will change first, and a backup is saved before anything is written. |
+| **English or Portuguese** | The whole interface, the messages, the emergency sheet, the recovery-key file and the installer are in English and Brazilian Portuguese. PwMan follows the Windows display language; change it on the lock screen or in **Settings → Appearance**. |
 | **Simple UI** | Search (also matches notes, folders, tags and custom fields), favorites, one-click copy, right-click menus, light/dark/system theme, keyboard shortcuts. |
 
 ### Also included
@@ -65,6 +67,17 @@ TypeScript** interface.
 2. Run it. No administrator rights are needed: it installs for your user only, in `%LOCALAPPDATA%\PwMan`.
 3. Start **PwMan** from the Start menu, create your vault, and **save your recovery key** somewhere offline.
 
+**Portable version.** `PwMan-Portable-<version>.zip` needs no installation: unzip it anywhere (a USB stick
+works) and run `PwMan.exe`. Because of the `portable.txt` file next to it, the vault, backups, settings and
+the window's cache all stay in a `Data` folder beside the program, and nothing is written to your user
+profile. Delete `portable.txt` to use the normal folder instead. Only one PwMan runs at a time, so close an
+installed PwMan before starting the portable one. It also needs WebView2 (see below), which it can't
+install on its own.
+
+**Check the download (optional).** Each release lists the SHA-256 checksum of every file, in the notes and
+in `SHA256SUMS.txt`. In PowerShell, `Get-FileHash .\PwMan-Setup-<version>.exe` prints the checksum to
+compare.
+
 PwMan uses the Microsoft Edge WebView2 runtime, which is already part of Windows 11 and of Windows 10 with
 current updates. On a PC without it, the installer downloads it from Microsoft once.
 
@@ -83,6 +96,8 @@ current updates. On a PC without it, the installer downloads it from Microsoft o
 | Vault (encrypted) | `%APPDATA%\PwMan\vault.pwm` |
 | Automatic encrypted backups | `%APPDATA%\PwMan\backups\` |
 | Preferences (not secret: theme, generator options, recent vaults) | `%APPDATA%\PwMan\settings.json` |
+
+With the portable version, all of this is in the `Data` folder next to `PwMan.exe` instead.
 
 Uninstalling PwMan does **not** delete your vault (the uninstaller's "delete app data" box only removes the
 window's cache). To move PwMan to another PC, copy `vault.pwm` over and use **File → Open vault…**. To
@@ -199,21 +214,38 @@ Your real vault is never touched.
 The GitHub Actions workflow (`.github/workflows/build.yml`) runs on every push. On Linux it checks the
 formatting, runs clippy, the tests and `svelte-check`, and runs the self-test in a virtual display. On
 Windows it runs the tests, builds the app and the NSIS installer, runs the built `.exe`'s self-test, then
-installs it silently, runs the installed app's self-test and uninstalls it. A third job runs every fuzz target
-for a minute.
+installs it silently, runs the installed app's self-test and uninstalls it, then builds the portable zip and
+checks that its self-test writes nothing to the user profile. A third job runs every fuzz target for a minute, and
+a fourth checks the dependencies for known vulnerabilities and licence problems with
+[cargo-deny](https://github.com/EmbarkStudios/cargo-deny) (`deny.toml`) and `npm audit`.
+
+Every night, `.github/workflows/nightly.yml` fuzzes each target for 20 minutes, starting from the inputs
+found on earlier nights, and runs the dependency audit again, so a newly published advisory is noticed
+even when nothing was pushed. GitHub emails the repository owner when a scheduled run fails; a crashing
+input is attached to the run as an artifact.
+
+### Translations
+
+The interface text is written in English, and that text is the key: `src/locales/pt-BR.json` maps each
+English sentence to its Portuguese version, and both the Svelte UI (`t()`, `tn()` for plurals) and the Rust
+code (`tr!`, `trn!`) read the same file. `npm run check:i18n` (also in CI) lists texts with no translation,
+translations nothing uses, and placeholders such as `{name}` that don't match. To add a language, add a
+catalog next to it and a plural rule in `src/lib/i18n.svelte.ts` and `crates/pwman-core/src/i18n.rs`.
 
 ### Releasing
 
+`main` is protected: changes go in through a pull request, and it can only be merged once the CI jobs pass.
 Releases are published from `main`. To release version `X.Y.Z`:
 
 1. Set the version in `Cargo.toml` (`[workspace.package]`), `src-tauri/tauri.conf.json`, `package.json` and
    `package-lock.json` (`npm version X.Y.Z --no-git-tag-version` does the last two), then run `cargo check`
    to update `Cargo.lock`. CI fails if the four numbers differ.
 2. Write the release notes in `docs/release-notes/vX.Y.Z.md`.
-3. Push to `main`.
+3. Open a pull request to `main` and merge it once CI is green.
 
-When `main` gets a version that has no tag yet, the workflow runs all three jobs and, if they pass, tags that
-commit `vX.Y.Z` and creates a GitHub Release with the installer and the notes. Pushing a `vX.Y.Z` tag
+When `main` gets a version that has no tag yet, the workflow runs all its jobs and, if they pass, tags that
+commit `vX.Y.Z` and creates a GitHub Release with the installer, the portable zip, `SHA256SUMS.txt` and
+the notes (with the checksums added at the end). Pushing a `vX.Y.Z` tag
 yourself does the same (the tag must match the version).
 
 ## Project layout
@@ -224,6 +256,8 @@ crates/pwman-core/   Rust library with no UI: crypto, vault file, TOTP, strength
 src-tauri/           Tauri app: commands the UI can call, clipboard, QR scanning, auto-lock,
                      Windows integration (Win+L, screen capture), self-test, icons, installer config
 src/                 Svelte + TypeScript interface (components/, dialogs/, lib/)
+src/locales/         translations (pt-BR.json), shared by the interface and the Rust code
+packaging/           portable.txt for the portable zip
 fuzz/                cargo-fuzz targets for the parsers, with seed inputs
 docs/release-notes/  the text of each GitHub Release
 ```
