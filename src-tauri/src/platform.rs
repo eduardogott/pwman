@@ -100,7 +100,7 @@ mod imp {
                 return Err(tr!("Couldn't capture the screen."));
             }
             // GDI leaves alpha at 0: make the image opaque.
-            for px in pixels.chunks_exact_mut(4) {
+            for px in pixels.as_chunks_mut::<4>().0 {
                 px[3] = 255;
             }
             Ok((w as usize, h as usize, pixels))
